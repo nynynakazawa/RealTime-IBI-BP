@@ -66,6 +66,8 @@ public class ImuRecorder implements SensorEventListener {
     private final PhaseProvider phaseProvider;
     private final Object lock = new Object();
     private final List<Sample> samples = new ArrayList<>();
+    private final List<Long> accelerometerTimestampsNs = new ArrayList<>();
+    private final List<Long> gyroscopeTimestampsNs = new ArrayList<>();
 
     private HandlerThread sensorThread;
     private Handler sensorHandler;
@@ -96,10 +98,52 @@ public class ImuRecorder implements SensorEventListener {
         this.phaseProvider = phaseProvider;
     }
 
+    public String getAccelerometerName() {
+        return accelerometer != null ? accelerometer.getName() : "unavailable";
+    }
+
+    public String getAccelerometerVendor() {
+        return accelerometer != null ? accelerometer.getVendor() : "unavailable";
+    }
+
+    public float getAccelerometerResolution() {
+        return accelerometer != null ? accelerometer.getResolution() : Float.NaN;
+    }
+
+    public float getAccelerometerMaximumRange() {
+        return accelerometer != null ? accelerometer.getMaximumRange() : Float.NaN;
+    }
+
+    public int getAccelerometerMinDelayUs() {
+        return accelerometer != null ? accelerometer.getMinDelay() : -1;
+    }
+
+    public String getGyroscopeName() {
+        return gyroscope != null ? gyroscope.getName() : "unavailable";
+    }
+
+    public String getGyroscopeVendor() {
+        return gyroscope != null ? gyroscope.getVendor() : "unavailable";
+    }
+
+    public float getGyroscopeResolution() {
+        return gyroscope != null ? gyroscope.getResolution() : Float.NaN;
+    }
+
+    public float getGyroscopeMaximumRange() {
+        return gyroscope != null ? gyroscope.getMaximumRange() : Float.NaN;
+    }
+
+    public int getGyroscopeMinDelayUs() {
+        return gyroscope != null ? gyroscope.getMinDelay() : -1;
+    }
+
     public void start() {
         stop();
         synchronized (lock) {
             samples.clear();
+            accelerometerTimestampsNs.clear();
+            gyroscopeTimestampsNs.clear();
             firstSampleNs = 0L;
             lastSampleNs = 0L;
             accelX = accelY = accelZ = 0f;
@@ -156,6 +200,8 @@ public class ImuRecorder implements SensorEventListener {
     public void clear() {
         synchronized (lock) {
             samples.clear();
+            accelerometerTimestampsNs.clear();
+            gyroscopeTimestampsNs.clear();
             firstSampleNs = 0L;
             lastSampleNs = 0L;
             resetAccelRmsWindowLocked();
@@ -177,15 +223,27 @@ public class ImuRecorder implements SensorEventListener {
                 accelX = event.values[0];
                 accelY = event.values[1];
                 accelZ = event.values[2];
+                if (event.timestamp > 0L) {
+                    accelerometerTimestampsNs.add(event.timestamp);
+                }
             } else if (event.sensor.getType() == Sensor.TYPE_GYROSCOPE) {
                 gyroX = event.values[0];
                 gyroY = event.values[1];
                 gyroZ = event.values[2];
+                if (event.timestamp > 0L) {
+                    gyroscopeTimestampsNs.add(event.timestamp);
+                }
             } else {
                 return;
             }
 
-            long tElapsedNs = SystemClock.elapsedRealtimeNanos();
+            // SensorEvent.timestamp is the sensor event time in nanoseconds.  It is
+            // monotonic, but camera/IMU comparability must be checked from the
+            // camera SENSOR_INFO_TIMESTAMP_SOURCE metadata.  Callback arrival time
+            // is never used for physiological alignment.
+            long tElapsedNs = event.timestamp > 0L
+                    ? event.timestamp
+                    : SystemClock.elapsedRealtimeNanos();
             if (firstSampleNs == 0L) {
                 firstSampleNs = tElapsedNs;
             }
@@ -281,6 +339,37 @@ public class ImuRecorder implements SensorEventListener {
             double durationSeconds = (newestNs - oldestNs) / 1_000_000_000.0;
             return durationSeconds > 0.0 ? (count - 1) / durationSeconds : 0.0;
         }
+    }
+
+    public double getAccelerometerSampleRateHintHz() {
+        synchronized (lock) {
+            return getRecentRateHzLocked(accelerometerTimestampsNs);
+        }
+    }
+
+    public double getGyroscopeSampleRateHintHz() {
+        synchronized (lock) {
+            return getRecentRateHzLocked(gyroscopeTimestampsNs);
+        }
+    }
+
+    private double getRecentRateHzLocked(List<Long> timestampsNs) {
+        if (timestampsNs.size() < 2) {
+            return 0.0;
+        }
+        long newestNs = timestampsNs.get(timestampsNs.size() - 1);
+        long windowStartNs = newestNs - 1_000_000_000L;
+        int first = timestampsNs.size() - 1;
+        while (first > 0 && timestampsNs.get(first - 1) >= windowStartNs) {
+            first--;
+        }
+        int count = timestampsNs.size() - first;
+        if (count < 2) {
+            return 0.0;
+        }
+        long oldestNs = timestampsNs.get(first);
+        long durationNs = newestNs - oldestNs;
+        return durationNs > 0L ? (count - 1) * 1_000_000_000.0 / durationNs : 0.0;
     }
 
     public double getLastBurstAccelAcRms() {

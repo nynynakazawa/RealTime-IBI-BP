@@ -1,0 +1,3 @@
+扱い,session,整合拍/全VSE拍,phase,最上位特徴,raw r,partial r,結論
+指定セッション,testaaa_20260707_160324,154/269,"rest 146, cold 8, rec 0",acc_log_power_near_global_peak,-0.173,-0.262,recoveryなし
+参考セッション,testAAA_20260707_162442,250/250,"rest 114, cold 38, rec 98",acc_frac_power_near_global_peak,0.096,-0.201,全phase評価・弱相関

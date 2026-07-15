@@ -29,6 +29,7 @@ public class ModeSelectionFragment extends Fragment {
     private static final int MODE_8 = 8;
     private static final int MODE_9 = 9;
     private static final int MODE_10 = 10;
+    private static final int MODE_PASSIVE_MAP_PP = 11;
 
     private RadioGroup modeRadioGroup;
 
@@ -89,6 +90,8 @@ public class ModeSelectionFragment extends Fragment {
             return MODE_9;
         } else if (selectedId == R.id.mode_10) {
             return MODE_10;
+        } else if (selectedId == R.id.mode_11) {
+            return MODE_PASSIVE_MAP_PP;
         } else {
             return -1;
         }

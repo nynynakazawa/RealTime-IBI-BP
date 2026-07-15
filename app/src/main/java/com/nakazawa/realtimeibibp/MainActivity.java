@@ -68,7 +68,7 @@ public class MainActivity extends AppCompatActivity
 
     // ===== 定数 =====
     private static final int REQUEST_WRITE_STORAGE = 112, CAMERA_PERMISSION_REQUEST_CODE = 101;
-    private static final int MODE_1 = 1, MODE_2 = 2, MODE_3 = 3, MODE_4 = 4, MODE_5 = 5, MODE_6 = 6, MODE_7=7, MODE_8=8, MODE_9 = 9, MODE_10 = 10, REQ_BP = 201;
+    private static final int MODE_1 = 1, MODE_2 = 2, MODE_3 = 3, MODE_4 = 4, MODE_5 = 5, MODE_6 = 6, MODE_7=7, MODE_8=8, MODE_9 = 9, MODE_10 = 10, MODE_PASSIVE_MAP_PP = 11, REQ_BP = 201;
 
     // ===== UI =====
     private Button startButton, resetButton, modeBtn/*, bpMeasureButton*/;
@@ -1324,7 +1324,7 @@ public class MainActivity extends AppCompatActivity
         if (!automated) {
             analyzer.configureForcedPhaseTimeline(false, true, 0L, 0L, 0L, 0L);
         }
-        analyzer.configureSession(
+            analyzer.configureSession(
                 currentSessionId,
                 currentSubjectId,
                 currentSessionNumber,
@@ -1333,6 +1333,14 @@ public class MainActivity extends AppCompatActivity
                 COEFFICIENT_VERSION,
                 currentOutputBaseName
         );
+        analyzer.setPassiveMapPpMode(selectedMode == MODE_PASSIVE_MAP_PP);
+        if (selectedMode == MODE_PASSIVE_MAP_PP) {
+            tvSBPRealtime.setText("SBP : 解析後");
+            tvDBPRealtime.setText("DBP : 解析後");
+            tvSBPAvg.setText("SBP(Average) : 解析後");
+            tvDBPAvg.setText("DBP(Average) : 解析後");
+            tvPhaseStatus.setText("前面カメラを指先で軽く覆ってください（押し込み不要・計測中は連続振動）");
+        }
     }
 
     private String buildManualBaseName(String subject) {

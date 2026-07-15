@@ -77,6 +77,12 @@
             android:text="Mode 10 (Relax PER)" />
 
         <RadioButton
+            android:id="@+id/mode_11"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Mode 11 (Front PPG + continuous vibration IMU)" />
+
+        <RadioButton
             android:id="@+id/back"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"

@@ -13,9 +13,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * phase2だけで動くバーストバイブ制御。
- * WHY: PPG/接触面積のOFF窓とIMUのON窓を同じ時計で後から分離できるよう、
- * 現在状態をカメラ・IMU両方からロックなしで読める形にする。
+ * バーストまたは連続バイブ制御。
+ * WHY: PPGとIMUへ同じvib_stateを記録し、mode 11では連続加振に対する
+ * 端末・指接触系の応答をVSE特徴として解析できるようにする。
  */
 public class VibrationBurstController {
     private static final String TAG = "VibrationBurst";

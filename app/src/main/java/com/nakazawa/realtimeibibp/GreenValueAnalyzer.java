@@ -6,6 +6,7 @@ import android.graphics.ImageFormat;
 import android.media.Image;
 import android.os.*;
 import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.params.RggbChannelVector;
 import android.util.Log;
 import android.util.Range;
@@ -20,6 +21,7 @@ import androidx.core.content.ContextCompat;
 import androidx.lifecycle.LifecycleObserver;
 import androidx.lifecycle.LifecycleOwner;
 import androidx.camera.camera2.interop.Camera2Interop;
+import androidx.camera.camera2.interop.Camera2CameraInfo;
 import android.hardware.camera2.CaptureResult;
 import com.github.mikephil.charting.charts.LineChart;
 import com.github.mikephil.charting.components.XAxis;
@@ -74,16 +76,29 @@ public class GreenValueAnalyzer implements LifecycleObserver {
     private static final int PHASE_REST = 1;
     private static final int PHASE_COLD = 2;
     private static final int PHASE_RECOVERY = 3;
+    /**
+     * Finger-only MAP/PP research mode combines front-camera fingertip PPG
+     * with the phone IMU response to continuous vibration. The response is
+     * treated as VSE, never chest SCG or force-ramp oscillometry.
+     */
+    public static final int MODE_PASSIVE_MAP_PP = 11;
 
     private static final class YuvMeans {
         final double yMean;
         final double uMean;
         final double vMean;
+        final double rMean;
+        final double gMean;
+        final double bMean;
 
-        YuvMeans(double yMean, double uMean, double vMean) {
+        YuvMeans(double yMean, double uMean, double vMean,
+                 double rMean, double gMean, double bMean) {
             this.yMean = yMean;
             this.uMean = uMean;
             this.vMean = vMean;
+            this.rMean = rMean;
+            this.gMean = gMean;
+            this.bMean = bMean;
         }
     }
 
@@ -259,6 +274,9 @@ public class GreenValueAnalyzer implements LifecycleObserver {
     private final List<Double> recYMean = new ArrayList<>();
     private final List<Double> recUMean = new ArrayList<>();
     private final List<Double> recVMean = new ArrayList<>();
+    private final List<Double> recRMean = new ArrayList<>();
+    private final List<Double> recGMean = new ArrayList<>();
+    private final List<Double> recBMean = new ArrayList<>();
     private final List<Double> recContactArea = new ArrayList<>();
     private final List<Double> recTouchPressure = new ArrayList<>();
     private final List<Double> recTouchCx = new ArrayList<>();
@@ -269,6 +287,7 @@ public class GreenValueAnalyzer implements LifecycleObserver {
     private final List<Integer> recPhase = new ArrayList<>();
     private final List<Double> recPressTarget = new ArrayList<>();
     private final List<Long> recElapsedNs = new ArrayList<>();
+    private final List<Long> recCallbackElapsedNs = new ArrayList<>();
     private final List<Integer> recVibState = new ArrayList<>();
     private final List<Integer> recBurstId = new ArrayList<>();
     
@@ -418,6 +437,10 @@ public class GreenValueAnalyzer implements LifecycleObserver {
     private String subjectId = "";
     private int sessionNumber = 0;
     private int activeMode = -1;
+    private boolean passiveMapPpMode = false;
+    private long currentFrameElapsedNs = 0L;
+    private long currentFrameCallbackElapsedNs = 0L;
+    private String cameraTimestampSource = "unknown";
     private String appVersion = "";
     private String coefficientVersion = "";
     private String outputBaseName = "";
@@ -508,7 +531,7 @@ public class GreenValueAnalyzer implements LifecycleObserver {
     public void setBpEstimator(RealtimeBP estimator) {
         this.bpEstimator = estimator;
         // Logic1とLogic2への参照を設定
-        if (estimator != null) {
+        if (estimator != null && !passiveMapPpMode) {
             Logic1 l1 = (Logic1) logicMap.computeIfAbsent("Logic1", k -> new Logic1());
             Logic2 l2 = (Logic2) logicMap.computeIfAbsent("Logic2", k -> new Logic2());
             l1.setBPFrameCallback(estimator::update);
@@ -826,6 +849,49 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         this.outputBaseName = outputBaseName != null ? outputBaseName : "";
     }
 
+    public void setPassiveMapPpMode(boolean enabled) {
+        if (passiveMapPpMode == enabled) {
+            return;
+        }
+        passiveMapPpMode = enabled;
+        setLegacyEstimatorsEnabled(!enabled);
+        // Camera is initially bound before the mode is selected. Rebind so the
+        // front-camera fingertip protocol is applied to the next session.
+        restartCamera();
+    }
+
+    /**
+     * Mode 11 is evaluated by the offline fingertip-PPG pipeline.  Disconnect
+     * the legacy per-beat BP callbacks so their coefficients cannot be shown
+     * as if they were validated mode-11 MAP/PP predictions.
+     */
+    private void setLegacyEstimatorsEnabled(boolean enabled) {
+        Logic1 l1 = (Logic1) logicMap.computeIfAbsent("Logic1", k -> new Logic1());
+        Logic2 l2 = (Logic2) logicMap.computeIfAbsent("Logic2", k -> new Logic2());
+        if (!enabled) {
+            l1.setBPFrameCallback(null);
+            l2.setBPFrameCallback(null);
+            l1.setSinBPCallback(null);
+            l2.setSinBPCallback(null);
+            l1.setSinBPModelCallback(null);
+            l2.setSinBPModelCallback(null);
+            return;
+        }
+        if (bpEstimator != null) {
+            l1.setBPFrameCallback(bpEstimator::update);
+            l2.setBPFrameCallback(bpEstimator::update);
+            bpEstimator.setLogicRef(l1);
+        }
+        if (sinBPDistortion != null) {
+            l1.setSinBPCallback(sinBPDistortion::update);
+            l2.setSinBPCallback(sinBPDistortion::update);
+        }
+        if (sinBPModel != null) {
+            l1.setSinBPModelCallback(sinBPModel::update);
+            l2.setSinBPModelCallback(sinBPModel::update);
+        }
+    }
+
     public void setDeviceDensity(float density) {
         // WHY: 未取得/異常値なら基準密度に戻し、Pixel 8では係数1で従来px^2と一致させる。
         deviceDensity = density > 0f ? density : REFERENCE_DENSITY;
@@ -1052,16 +1118,32 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         Executor processingExecutor = Executors.newSingleThreadExecutor();
 
         CameraSelector cameraSelector = new CameraSelector.Builder()
+                // Mode 11 is intentionally back on the front camera. The only
+                // physiological raw signal available in this protocol is fingertip PPG.
                 .requireLensFacing(CameraSelector.LENS_FACING_FRONT)
                 .build();
         this.cameraSelector = cameraSelector;
 
         imageAnalysis.setAnalyzer(processingExecutor, this::processImage);
 
-        cameraProvider.bindToLifecycle(
+        Camera boundCamera = cameraProvider.bindToLifecycle(
                 (LifecycleOwner) ctx,
                 cameraSelector,
                 imageAnalysis);
+        Integer timestampSource = Camera2CameraInfo.from(boundCamera.getCameraInfo())
+                .getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE);
+        if (timestampSource == null) {
+            cameraTimestampSource = "unavailable";
+        } else if (timestampSource == CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME) {
+            cameraTimestampSource = "realtime";
+        } else if (timestampSource == CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_UNKNOWN) {
+            cameraTimestampSource = "unknown";
+        } else {
+            cameraTimestampSource = "other_" + timestampSource;
+        }
+        // Front-camera mode uses the existing screen illumination. The protocol
+        // has no torch/rear-camera signal path.
+        boundCamera.getCameraControl().enableTorch(false);
     }
     
     // ===== フレーム解析 =====
@@ -1071,8 +1153,16 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         if (img != null &&
                 img.getFormat() == ImageFormat.YUV_420_888) {
 
-            double g = getGreen(img);
+            currentFrameCallbackElapsedNs = SystemClock.elapsedRealtimeNanos();
+            long sensorTimestampNs = proxy.getImageInfo().getTimestamp();
+            currentFrameElapsedNs = sensorTimestampNs > 0L
+                    ? sensorTimestampNs
+                    : currentFrameCallbackElapsedNs;
+
             YuvMeans yuvMeans = getRoiYuvMeans(img);
+            // YUV_420_888 plane 1 is Cb (blue-difference chroma), not RGB green.
+            // Use the correctly reconstructed G channel for fingertip PPG.
+            double g = yuvMeans.gMean;
             long frameTimestampMs = System.currentTimeMillis();
             LogicProcessor lp = logicMap.get(activeLogic);
 
@@ -1501,7 +1591,9 @@ public class GreenValueAnalyzer implements LifecycleObserver {
 
 
     private YuvMeans getRoiYuvMeans(Image img) {
-        // WHY: 端末ではRGB変換せず、生YUV平均だけを軽く保存してPC側解析へ渡す。
+        // YUV_420_888 is Y + Cb + Cr.  The camera output is averaged in YUV
+        // first, then converted with the Android limited-range BT.601 matrix.
+        // This avoids the old bug that treated the Cb plane as RGB green.
         Image.Plane[] planes = img.getPlanes();
         ByteBuffer yBuffer = planes[0].getBuffer();
         ByteBuffer uBuffer = planes[1].getBuffer();
@@ -1535,27 +1627,22 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         }
 
         if (count == 0) {
-            return new YuvMeans(0.0, 0.0, 0.0);
+            return new YuvMeans(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
         }
-        return new YuvMeans(ySum / count, uSum / count, vSum / count);
+        double yMean = ySum / count;
+        double uMean = uSum / count;
+        double vMean = vSum / count;
+        double c = yMean - 16.0;
+        double d = uMean - 128.0;
+        double e = vMean - 128.0;
+        double rMean = clampColor((298.0 * c + 409.0 * e) / 256.0);
+        double gMean = clampColor((298.0 * c - 100.0 * d - 208.0 * e) / 256.0);
+        double bMean = clampColor((298.0 * c + 516.0 * d) / 256.0);
+        return new YuvMeans(yMean, uMean, vMean, rMean, gMean, bMean);
     }
 
-    private double getGreen(Image img) {
-        ByteBuffer u = img.getPlanes()[1].getBuffer();
-        int w = img.getWidth(), h = img.getHeight(),
-                sx = w / 4, ex = w * 3 / 4,
-                sy = h / 4, ey = h * 3 / 4,
-                sum = 0, c = 0;
-
-        for (int y = 0; y < h; y++)
-            for (int x = 0; x < w; x++)
-                if (y < sy || y >= ey || x < sx || x >= ex) {
-                    int idx = y * w + x;
-                    if (idx < u.capacity()) {
-                        sum += u.get(idx) & 0xFF; c++;
-                    }
-                }
-        return c > 0 ? (double) sum / c : 0;
+    private double clampColor(double value) {
+        return Math.max(0.0, Math.min(255.0, value));
     }
 
     private double updateGreenBaseline(double greenValue) {
@@ -1658,7 +1745,7 @@ public class GreenValueAnalyzer implements LifecycleObserver {
                 areaStatus,
                 touchSnapshot.valid,
                 getPhaseRemainingMs(frameTimestampMs, qualityPassed),
-                imuRecorder.getSampleRateHintHz(),
+                imuRecorder.getAccelerometerSampleRateHintHz(),
                 imuRecorder.getLastBurstAccelAcRms());
     }
 
@@ -1761,7 +1848,10 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         if (newPhase >= 0 && newPhase < phaseStartTimesMs.length && phaseStartTimesMs[newPhase] < 0L) {
             phaseStartTimesMs[newPhase] = timestampMs;
         }
-        // WHY: 寒冷昇圧プロトコル中の脈同期振動特徴を途切れず取るため、測定3フェーズは連続振動にする。
+        // During the measurement phases the motor is kept continuously on.
+        // In mode 11 this is an active excitation input: the IMU response is
+        // recorded as a fingertip/phone vibration-response proxy (VSE), never
+        // as chest SCG.  Placement remains vibration-free for stable contact.
         if (newPhase == PHASE_REST || newPhase == PHASE_COLD || newPhase == PHASE_RECOVERY) {
             vibrationBurstController.startContinuous(); // 冪等：rest→cold→recoveryで途切れない
         } else {
@@ -1838,12 +1928,15 @@ public class GreenValueAnalyzer implements LifecycleObserver {
             TouchFrameSnapshot touchSnapshot,
             OscillometricUiState state) {
         recValue.add(greenValue);
-        // WHY: 脈位相解析では Logic の正規化・平滑化後ではなく getGreen 生値の時計が必要。
+        // WHY: 脈位相解析では Logic の正規化・平滑化後ではなく、復元したG_mean生値の時計が必要。
         recGreenRaw.add(rawGreen);
         recValTs.add(frameTimestampMs);
         recYMean.add(yuvMeans.yMean);
         recUMean.add(yuvMeans.uMean);
         recVMean.add(yuvMeans.vMean);
+        recRMean.add(yuvMeans.rMean);
+        recGMean.add(yuvMeans.gMean);
+        recBMean.add(yuvMeans.bMean);
         recContactArea.add(touchSnapshot.contactArea);
         recTouchPressure.add(touchSnapshot.pressure);
         recTouchCx.add(touchSnapshot.cx);
@@ -1853,7 +1946,12 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         recTouchValid.add(touchSnapshot.valid ? 1 : 0);
         recPhase.add(state.phase);
         recPressTarget.add(state.pressTarget);
-        recElapsedNs.add(SystemClock.elapsedRealtimeNanos());
+        recElapsedNs.add(currentFrameElapsedNs > 0L
+                ? currentFrameElapsedNs
+                : SystemClock.elapsedRealtimeNanos());
+        recCallbackElapsedNs.add(currentFrameCallbackElapsedNs > 0L
+                ? currentFrameCallbackElapsedNs
+                : SystemClock.elapsedRealtimeNanos());
         recVibState.add(vibrationBurstController.getVibState());
         recBurstId.add(vibrationBurstController.getBurstId());
 
@@ -2426,6 +2524,9 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         recYMean.clear();
         recUMean.clear();
         recVMean.clear();
+        recRMean.clear();
+        recGMean.clear();
+        recBMean.clear();
         recContactArea.clear();
         recTouchPressure.clear();
         recTouchCx.clear();
@@ -2436,6 +2537,7 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         recPhase.clear();
         recPressTarget.clear();
         recElapsedNs.clear();
+        recCallbackElapsedNs.clear();
         recVibState.clear();
         recBurstId.clear();
         imuRecorder.clear();
@@ -2965,7 +3067,7 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         File csvFile = new File(downloadFolder, name + "_Wave_Data.csv");
 
         StringBuilder csvContent = new StringBuilder();
-        csvContent.append("経過時間_秒, Green, SinWave, Y_mean, U_mean, V_mean, contact_area, touch_pressure, touch_cx, touch_cy, touch_major, touch_minor, touch_valid, phase, press_target, t_elapsed_ns, vib_state, burst_id, green_raw\n");
+        csvContent.append("経過時間_秒, Green, SinWave, Y_mean, U_mean, V_mean, R_mean, G_mean, B_mean, contact_area, touch_pressure, touch_cx, touch_cy, touch_major, touch_minor, touch_valid, phase, press_target, t_elapsed_ns, t_callback_elapsed_ns, vib_state, burst_id, green_raw\n");
 
         // Green値とSinWave値を時間でマッチング
         for (int i = 0; i < recValue.size(); i++) {
@@ -2987,6 +3089,9 @@ public class GreenValueAnalyzer implements LifecycleObserver {
                     .append(String.format(Locale.getDefault(), "%.2f", i < recYMean.size() ? recYMean.get(i) : 0.0)).append(", ")
                     .append(String.format(Locale.getDefault(), "%.2f", i < recUMean.size() ? recUMean.get(i) : 0.0)).append(", ")
                     .append(String.format(Locale.getDefault(), "%.2f", i < recVMean.size() ? recVMean.get(i) : 0.0)).append(", ")
+                    .append(String.format(Locale.getDefault(), "%.2f", i < recRMean.size() ? recRMean.get(i) : 0.0)).append(", ")
+                    .append(String.format(Locale.getDefault(), "%.2f", i < recGMean.size() ? recGMean.get(i) : 0.0)).append(", ")
+                    .append(String.format(Locale.getDefault(), "%.2f", i < recBMean.size() ? recBMean.get(i) : 0.0)).append(", ")
                     .append(String.format(Locale.getDefault(), "%.2f", i < recContactArea.size() ? recContactArea.get(i) : 0.0)).append(", ")
                     .append(String.format(Locale.getDefault(), "%.4f", i < recTouchPressure.size() ? recTouchPressure.get(i) : 0.0)).append(", ")
                     .append(String.format(Locale.getDefault(), "%.2f", i < recTouchCx.size() ? recTouchCx.get(i) : 0.0)).append(", ")
@@ -2997,6 +3102,7 @@ public class GreenValueAnalyzer implements LifecycleObserver {
                     .append(i < recPhase.size() ? recPhase.get(i) : PHASE_PLACEMENT).append(", ")
                     .append(String.format(Locale.getDefault(), "%.4f", i < recPressTarget.size() ? recPressTarget.get(i) : 0.0)).append(", ")
                     .append(i < recElapsedNs.size() ? recElapsedNs.get(i) : 0L).append(", ")
+                    .append(i < recCallbackElapsedNs.size() ? recCallbackElapsedNs.get(i) : 0L).append(", ")
                     .append(i < recVibState.size() ? recVibState.get(i) : VibrationBurstController.STATE_OFF).append(", ")
                     .append(i < recBurstId.size() ? recBurstId.get(i) : 0).append(", ")
                     .append(String.format(Locale.getDefault(), "%.4f", i < recGreenRaw.size() ? recGreenRaw.get(i) : 0.0))
@@ -4251,7 +4357,16 @@ public class GreenValueAnalyzer implements LifecycleObserver {
             root.put("completed", true);
             root.put("app_version", appVersion);
             root.put("coefficient_version", coefficientVersion);
-            root.put("clock", "elapsedRealtimeNanos");
+            root.put("clock", passiveMapPpMode
+                    ? "camera_imageinfo_monotonic_ns"
+                    : "legacy_elapsed_realtime_compatible_monotonic_ns");
+
+            JSONObject device = new JSONObject();
+            device.put("manufacturer", Build.MANUFACTURER);
+            device.put("model", Build.MODEL);
+            device.put("device", Build.DEVICE);
+            device.put("android_sdk", Build.VERSION.SDK_INT);
+            root.put("device", device);
 
             JSONObject selftest = new JSONObject();
             selftest.put("forced", forcedPhaseTimelineEnabled);
@@ -4274,13 +4389,47 @@ public class GreenValueAnalyzer implements LifecycleObserver {
             vibration.put("effect", vibrationBurstController.getEffectName());
             vibration.put("actuator_type_hint", vibrationBurstController.getActuatorTypeHint());
             vibration.put("active_phases", "rest,cold,recovery");
+            vibration.put("commanded_frequency_hz", JSONObject.NULL);
+            vibration.put("frequency_note", "API 34 createWaveform controls timing/amplitude, not actuator carrier frequency; estimate the observed carrier from IMU.");
+            vibration.put("force_input_measured", false);
             root.put("vibration", vibration);
+
+            JSONObject fingerPpg = new JSONObject();
+            fingerPpg.put("enabled", passiveMapPpMode);
+            fingerPpg.put("protocol", passiveMapPpMode
+                    ? "front_camera_fingertip_ppg_continuous_vibration"
+                    : "legacy_front_camera_finger_contact");
+            fingerPpg.put("raw_signal", "fingertip_camera_ppg_only");
+            fingerPpg.put("camera_lens", "front");
+            fingerPpg.put("illumination", "screen");
+            fingerPpg.put("chest_scg", "not_available_from_fingertip_only_capture");
+            fingerPpg.put("clock", "camera_imageinfo_timestamp_ns");
+            fingerPpg.put("camera_timestamp_source", cameraTimestampSource);
+            fingerPpg.put("camera_timestamp_available", !"unavailable".equals(cameraTimestampSource));
+            fingerPpg.put("camera_sensor_clock_comparable_to_imu", "realtime".equals(cameraTimestampSource));
+            root.put("finger_ppg", fingerPpg);
 
             JSONObject imu = new JSONObject();
             imu.put("file", name + "_IMU_Data.csv");
-            imu.put("sample_rate_hint_hz", imuRecorder.getSampleRateHintHz());
+            imu.put("role", passiveMapPpMode
+                    ? "active_phone_vibration_response_vse_plus_motion_quality_not_chest_scg"
+                    : "continuous_vibration_response_and_motion");
+            imu.put("sample_rate_hint_hz", imuRecorder.getAccelerometerSampleRateHintHz());
+            imu.put("accelerometer_observed_sample_rate_hint_hz", imuRecorder.getAccelerometerSampleRateHintHz());
+            imu.put("gyroscope_observed_sample_rate_hint_hz", imuRecorder.getGyroscopeSampleRateHintHz());
             imu.put("sensors", "accel(m/s^2),gyro(rad/s)");
-            imu.put("clock", "elapsedRealtimeNanos");
+            imu.put("clock", "sensor_event_timestamp_ns");
+            imu.put("cross_sensor_clock_note", "Use camera/IMU timing and PPG/VSE cross-features only when finger_ppg.camera_sensor_clock_comparable_to_imu is true.");
+            imu.put("accelerometer_name", imuRecorder.getAccelerometerName());
+            imu.put("accelerometer_vendor", imuRecorder.getAccelerometerVendor());
+            imu.put("accelerometer_resolution_m_s2", imuRecorder.getAccelerometerResolution());
+            imu.put("accelerometer_max_range_m_s2", imuRecorder.getAccelerometerMaximumRange());
+            imu.put("accelerometer_min_delay_us", imuRecorder.getAccelerometerMinDelayUs());
+            imu.put("gyroscope_name", imuRecorder.getGyroscopeName());
+            imu.put("gyroscope_vendor", imuRecorder.getGyroscopeVendor());
+            imu.put("gyroscope_resolution_rad_s", imuRecorder.getGyroscopeResolution());
+            imu.put("gyroscope_max_range_rad_s", imuRecorder.getGyroscopeMaximumRange());
+            imu.put("gyroscope_min_delay_us", imuRecorder.getGyroscopeMinDelayUs());
             root.put("imu", imu);
 
             JSONObject qualityGate = new JSONObject();
@@ -4306,15 +4455,15 @@ public class GreenValueAnalyzer implements LifecycleObserver {
 
             JSONObject colorRecording = new JSONObject();
             colorRecording.put("format", "YUV_420_888_roi_means");
-            colorRecording.put("note", "色は中心ROIのYUV平均をそのまま記録し、端末ではRGB変換しない。RGB変換はPC側解析で行う。");
+            colorRecording.put("note", "中心ROIのYUV平均を保存し、端末ではBT.601 limited-rangeでR/G/B平均へ復元する。解析ではR/G/BとY/Cb/Crを候補として品質選択する。");
             colorRecording.put("pc_yuv_to_rgb_formula", "C=Y-16; D=U-128; E=V-128; R=clip((298*C+409*E+128)>>8); G=clip((298*C-100*D-208*E+128)>>8); B=clip((298*C+516*D+128)>>8)");
             colorRecording.put("roi_center_x_ratio", 0.5);
             colorRecording.put("roi_center_y_ratio", 0.5);
             colorRecording.put("roi_center_inset_ratio", ROI_CENTER_INSET_RATIO);
             colorRecording.put("roi_sample_stride", ROI_SAMPLE_STRIDE);
-            colorRecording.put("columns", "Y_mean,U_mean,V_mean");
+            colorRecording.put("columns", "Y_mean,U_mean,V_mean,R_mean,G_mean,B_mean");
             root.put("color_recording", colorRecording);
-            root.put("green_raw", "raw getGreen U-plane outer-region average, pre-Logic, no smoothing/normalization");
+            root.put("green_raw", "raw BT.601 limited-range reconstructed G_mean from the center ROI, pre-Logic, no smoothing/normalization");
 
             JSONObject phases = new JSONObject();
             JSONObject placementPhase = new JSONObject();
@@ -4420,6 +4569,9 @@ public class GreenValueAnalyzer implements LifecycleObserver {
      * 検出が有効かチェック
      */
     private boolean isDetectionValid() {
+        if (passiveMapPpMode) {
+            return lastAmplitudeGatePassed && lastExposureGatePassed;
+        }
         return isDetectionEnabled && currentISO >= 300;
     }
 }
