@@ -220,7 +220,9 @@ public class MainActivity extends AppCompatActivity
     }
 
     private void onMeasurementLockReleased() {
-        runOnUiThread(this::stopMeasurementLockIfNeeded);
+        // The app is kiosk-locked for the entire lifecycle, not only during
+        // the measurement phases.
+        runOnUiThread(this::startMeasurementLockIfNeeded);
     }
 
     private void startMeasurementLockIfNeeded() {
@@ -236,38 +238,16 @@ public class MainActivity extends AppCompatActivity
         applyMeasurementImmersiveMode();
     }
 
-    private void stopMeasurementLockIfNeeded() {
-        if (measurementLockActive) {
-            try {
-                stopLockTask();
-            } catch (Exception e) {
-                Log.w(MEASUREMENT_LOCK_TAG, "stopLockTask failed", e);
-            } finally {
-                measurementLockActive = false;
-            }
-        }
-        clearMeasurementImmersiveMode();
-    }
-
     private void applyMeasurementImmersiveMode() {
         WindowInsetsControllerCompat controller =
                 WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
         if (controller == null) {
             return;
         }
-        // WHY: 本計測中だけ通知/ナビ領域の誤操作を抑え、終了時は通常表示へ戻す。
+        // WHY: アプリ起動直後から通知/ナビ領域の誤操作を抑える。
         controller.setSystemBarsBehavior(
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
         controller.hide(WindowInsetsCompat.Type.systemBars());
-    }
-
-    private void clearMeasurementImmersiveMode() {
-        WindowInsetsControllerCompat controller =
-                WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
-        if (controller == null) {
-            return;
-        }
-        controller.show(WindowInsetsCompat.Type.systemBars());
     }
 
     // ===== UI初期化 =====
@@ -1062,19 +1042,16 @@ public class MainActivity extends AppCompatActivity
         super.onResume();
         // アプリが再開されたときに輝度を最大に設定
         setMaxBrightness();
+        startMeasurementLockIfNeeded();
     }
 
     @Override
     protected void onPause() {
-        // WHY: Activityを離れた後に画面固定が残ると端末操作を妨げるため、保険で解除する。
-        stopMeasurementLockIfNeeded();
         super.onPause();
     }
 
     @Override
     protected void onStop() {
-        // WHY: pauseを経由しない異常系でも画面固定/immersiveを残さない。
-        stopMeasurementLockIfNeeded();
         super.onStop();
     }
 
@@ -1228,13 +1205,11 @@ public class MainActivity extends AppCompatActivity
                     Log.e(AUTOMATION_LOG_TAG, "stopRecordingAndPersist failed sessionId=" + sessionId, e);
                 } finally {
                     persistInProgress.set(false);
-                    mainHandler.post(MainActivity.this::stopMeasurementLockIfNeeded);
                 }
             });
         } catch (RejectedExecutionException e) {
             persistInProgress.set(false);
             Log.e(AUTOMATION_LOG_TAG, "stopRecordingAndPersist rejected sessionId=" + sessionId, e);
-            stopMeasurementLockIfNeeded();
         }
     }
 
@@ -1255,7 +1230,7 @@ public class MainActivity extends AppCompatActivity
             String sessionId = intent.getStringExtra(EXTRA_SESSION_ID);
             String subjectId = intent.getStringExtra(EXTRA_SUBJECT_ID);
             int sessionNumber = intent.getIntExtra(EXTRA_SESSION_NUMBER, 0);
-            int requestedMode = intent.getIntExtra(EXTRA_MODE, MODE_1);
+            int requestedMode = intent.getIntExtra(EXTRA_MODE, MODE_PASSIVE_MAP_PP);
             boolean testForcePhases = intent.getBooleanExtra(EXTRA_TEST_FORCE_PHASES, false);
             boolean testAutoStop = intent.getBooleanExtra(EXTRA_TEST_AUTO_STOP, true);
             int testPlacementMs = intent.getIntExtra(EXTRA_TEST_PLACEMENT_MS, 0);

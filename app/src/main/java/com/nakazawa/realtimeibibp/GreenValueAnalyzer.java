@@ -509,6 +509,8 @@ public class GreenValueAnalyzer implements LifecycleObserver {
     // カメラ関連
     private ProcessCameraProvider cameraProvider;
     private CameraSelector cameraSelector;
+    private ImageAnalysis activeImageAnalysis;
+    private ExecutorService cameraProcessingExecutor;
 
     // ===== ロジック =====
     private final Map<String, LogicProcessor> logicMap = new HashMap<>();
@@ -850,14 +852,20 @@ public class GreenValueAnalyzer implements LifecycleObserver {
     }
 
     public void setPassiveMapPpMode(boolean enabled) {
-        if (passiveMapPpMode == enabled) {
-            return;
+        if (passiveMapPpMode != enabled) {
+            passiveMapPpMode = enabled;
+            setLegacyEstimatorsEnabled(!enabled);
         }
-        passiveMapPpMode = enabled;
-        setLegacyEstimatorsEnabled(!enabled);
-        // Camera is initially bound before the mode is selected. Rebind so the
-        // front-camera fingertip protocol is applied to the next session.
-        restartCamera();
+        // Mode 11 uses the raw fingertip PPG and vibration-response features
+        // offline. Keep the legacy sinusoidal guide data in memory for the
+        // other modes, but do not render it during passive MAP/PP capture.
+        if (idealCurveDataSet != null) {
+            idealCurveDataSet.setVisible(!enabled);
+            chart.invalidate();
+        }
+        // The camera selector is fixed to the front camera for this app. Do not
+        // rebind here: the analyzer is already active and rebinding without a
+        // provider unbind would duplicate processImage callbacks.
     }
 
     /**
@@ -1003,29 +1011,9 @@ public class GreenValueAnalyzer implements LifecycleObserver {
 
     // ===== カメラ起動 =====
     public void startCamera() {
-        // Logic1のコールバック設定
-        Logic1 l1 = (Logic1) logicMap.computeIfAbsent("Logic1", k -> new Logic1());
-        if (bpEstimator != null) {
-            l1.setBPFrameCallback(bpEstimator::update);
-        }
-        if (sinBPDistortion != null) {
-            l1.setSinBPCallback(sinBPDistortion::update);
-        }
-        if (sinBPModel != null) {
-            l1.setSinBPModelCallback(sinBPModel::update);
-        }
-        
-        // Logic2のコールバック設定
-        Logic2 l2 = (Logic2) logicMap.computeIfAbsent("Logic2", k -> new Logic2());
-        if (bpEstimator != null) {
-            l2.setBPFrameCallback(bpEstimator::update);
-        }
-        if (sinBPDistortion != null) {
-            l2.setSinBPCallback(sinBPDistortion::update);
-        }
-        if (sinBPModel != null) {
-            l2.setSinBPModelCallback(sinBPModel::update);
-        }
+        // Keep Mode 11's legacy BP callbacks disabled even if the camera is
+        // started after the mode has already been selected.
+        setLegacyEstimatorsEnabled(!passiveMapPpMode);
 
         if (camOpen) return;
         ListenableFuture<ProcessCameraProvider> f =
@@ -1036,7 +1024,10 @@ public class GreenValueAnalyzer implements LifecycleObserver {
                 ProcessCameraProvider p = f.get();
                 bindImageAnalysis(p);   // bindAnalysis → bindImageAnalysis
                 camOpen = true;
-            } catch (Exception ignored) { }
+            } catch (Exception e) {
+                camOpen = false;
+                Log.e("GreenValueAnalyzer", "Camera bind failed", e);
+            }
         }, ContextCompat.getMainExecutor(ctx));  // ‘context’ → ‘ctx’
     }
 
@@ -1115,7 +1106,9 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         });
 
         ImageAnalysis imageAnalysis = builder.build();
-        Executor processingExecutor = Executors.newSingleThreadExecutor();
+        ExecutorService processingExecutor = Executors.newSingleThreadExecutor();
+        activeImageAnalysis = imageAnalysis;
+        cameraProcessingExecutor = processingExecutor;
 
         CameraSelector cameraSelector = new CameraSelector.Builder()
                 // Mode 11 is intentionally back on the front camera. The only
@@ -1858,6 +1851,9 @@ public class GreenValueAnalyzer implements LifecycleObserver {
             vibrationBurstController.stop();
         }
         if (previousPhase == PHASE_PLACEMENT && newPhase == PHASE_REST) {
+            if (vibrationBurstController.isRunning()) {
+                emitRealtimeVibrationStartLog(timestampMs);
+            }
             // WHY: 品質ゲート通過後の本計測中だけ通知シェード誤操作を防ぐ。
             notifyMeasurementLockRequestedIfNeeded();
         } else if (newPhase == PHASE_PLACEMENT) {
@@ -2788,6 +2784,26 @@ public class GreenValueAnalyzer implements LifecycleObserver {
             Log.i(REALTIME_LOG_TAG, root.toString());
         } catch (Exception e) {
             Log.e(REALTIME_LOG_TAG, "Failed to emit beat log", e);
+        }
+    }
+
+    private void emitRealtimeVibrationStartLog(long timestampMs) {
+        try {
+            JSONObject root = new JSONObject();
+            root.put("event", "vibration_start");
+            root.put("session_id", sessionId);
+            root.put("subject_id", subjectId);
+            root.put("session_number", sessionNumber);
+            root.put("mode", activeMode);
+            root.put("phase", PHASE_REST);
+            root.put("timestamp_ms", timestampMs);
+            root.put("elapsed_time_s", recordingStartTime > 0
+                    ? (timestampMs - recordingStartTime) / 1000.0
+                    : 0.0);
+            root.put("vib_state", vibrationBurstController.getVibState());
+            Log.i(REALTIME_LOG_TAG, root.toString());
+        } catch (Exception e) {
+            Log.e(REALTIME_LOG_TAG, "Failed to emit vibration start log", e);
         }
     }
 
@@ -4541,7 +4557,23 @@ public class GreenValueAnalyzer implements LifecycleObserver {
     }
 
     // ===== カメラ操作 =====
-    public void stop()            { camOpen = false; }
+    public void stop() {
+        camOpen = false;
+        ProcessCameraProvider provider = cameraProvider;
+        if (provider != null) {
+            provider.unbindAll();
+        }
+        ImageAnalysis analysis = activeImageAnalysis;
+        activeImageAnalysis = null;
+        if (analysis != null) {
+            analysis.clearAnalyzer();
+        }
+        ExecutorService executor = cameraProcessingExecutor;
+        cameraProcessingExecutor = null;
+        if (executor != null) {
+            executor.shutdownNow();
+        }
+    }
     public void restartCamera()   { stop(); startCamera(); }
 
     public LogicProcessor getLogicProcessor(String key) {
