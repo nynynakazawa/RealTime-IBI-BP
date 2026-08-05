@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="#1e3333"
+    android:padding="16dp"
+    android:elevation="10dp"
+    android:focusable="true"
+    android:focusableInTouchMode="true">>
+
+    <RadioGroup
+        android:id="@+id/modeRadioGroup"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginLeft="100dp"
+        android:layout_marginTop="120dp">
+
+        <RadioButton
+            android:id="@+id/mode_1"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Mode 1 (None)" />
+
+        <RadioButton
+            android:id="@+id/mode_2"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Mode 2 (Random)" />
+
+        <RadioButton
+            android:id="@+id/mode_3"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Mode 3 (Awake Dram)" />
+
+        <RadioButton
+            android:id="@+id/mode_4"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Mode 4 (Relax Dram)" />
+
+        <RadioButton
+            android:id="@+id/mode_5"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Mode 5 (Awake musicA)" />
+
+        <RadioButton
+            android:id="@+id/mode_6"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Mode 6 (Awake musicB)" />
+
+        <RadioButton
+            android:id="@+id/mode_7"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Mode 7 (Relax musicC)" />
+
+        <RadioButton
+            android:id="@+id/mode_8"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Mode 8 (Relax MusicD)" />
+
+        <RadioButton
+            android:id="@+id/mode_9"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Mode 9 (Awake PER)" />
+
+        <RadioButton
+            android:id="@+id/mode_10"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Mode 10 (Relax PER)" />
+
+        <RadioButton
+            android:id="@+id/mode_11"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Mode 11 (Front PPG + continuous vibration IMU)" />
+
+        <RadioButton
+            android:id="@+id/back"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="back" />
+
+    </RadioGroup>
+
+</LinearLayout>
