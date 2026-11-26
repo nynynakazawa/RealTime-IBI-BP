@@ -427,7 +427,10 @@ public class GreenValueAnalyzer implements LifecycleObserver {
     // ===== 状態 =====
     private boolean camOpen;
     private double  IBI;
-    private boolean isRecordingActive = false;
+    private volatile boolean isRecordingActive = false;
+    private final ScheduledExecutorService phaseSnapshotExecutor = Executors.newSingleThreadScheduledExecutor();
+    private ScheduledFuture<?> phaseSnapshotTask;
+    private volatile PhaseEventLogger phaseEvents;
     // autosave は描画系で同期実行すると波形を止めるため、
     // 頻度をさらに下げ、バックグラウンドへ逃がす。
     private static final int TRAINING_AUTOSAVE_EVERY_BEATS = 60;
@@ -1147,6 +1150,10 @@ public class GreenValueAnalyzer implements LifecycleObserver {
                 img.getFormat() == ImageFormat.YUV_420_888) {
 
             currentFrameCallbackElapsedNs = SystemClock.elapsedRealtimeNanos();
+            PhaseEventLogger recording = phaseEvents;
+            if (recording != null) {
+                recording.frameArrived(currentFrameCallbackElapsedNs / 1_000_000L);
+            }
             long sensorTimestampNs = proxy.getImageInfo().getTimestamp();
             currentFrameElapsedNs = sensorTimestampNs > 0L
                     ? sensorTimestampNs
@@ -1765,7 +1772,10 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         return "OK";
     }
 
-    private void advancePhaseState(long frameTimestampMs, boolean qualityPassed, TouchFrameSnapshot touchSnapshot) {
+    private synchronized void advancePhaseState(long frameTimestampMs, boolean qualityPassed, TouchFrameSnapshot touchSnapshot) {
+        if (!isRecordingActive && !testModeActive) {
+            return;
+        }
         if (currentPhase == PHASE_PLACEMENT) {
             if (forcedPhaseTimelineEnabled) {
                 // WHY: PC駆動の自己検証では指なしデスク上でphase2のバースト/保存経路を検査するため、品質ゲートだけを迂回する。
@@ -1776,11 +1786,17 @@ public class GreenValueAnalyzer implements LifecycleObserver {
             } else if (qualityPassed) {
                 if (qualityGateStableStartMs <= 0L) {
                     qualityGateStableStartMs = frameTimestampMs;
+                    if (phaseEvents != null) {
+                        phaseEvents.placementCountdownChanged(qualityGateStableStartMs);
+                    }
                 } else if (frameTimestampMs - qualityGateStableStartMs >= getActivePlacementDurationMs()) {
                     setCurrentPhase(PHASE_REST, frameTimestampMs);
                 }
-            } else {
+            } else if (qualityGateStableStartMs != 0L) {
                 qualityGateStableStartMs = 0L;
+                if (phaseEvents != null) {
+                    phaseEvents.placementCountdownChanged(0L);
+                }
             }
             return;
         }
@@ -1792,6 +1808,9 @@ public class GreenValueAnalyzer implements LifecycleObserver {
             setCurrentPhase(PHASE_RECOVERY, frameTimestampMs);
         } else if (currentPhase == PHASE_RECOVERY && phaseElapsedMs >= getActiveRecoveryDurationMs()) {
             phaseEndTimesMs[PHASE_RECOVERY] = frameTimestampMs;
+            if (phaseEvents != null) {
+                phaseEvents.protocolCompleted(frameTimestampMs);
+            }
             notifyMeasurementLockReleasedIfNeeded();
             notifyForcedPhaseTimelineCompletedIfNeeded();
         }
@@ -1841,6 +1860,10 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         if (newPhase >= 0 && newPhase < phaseStartTimesMs.length && phaseStartTimesMs[newPhase] < 0L) {
             phaseStartTimesMs[newPhase] = timestampMs;
         }
+        if (phaseEvents != null) {
+            phaseEvents.phaseChanged(newPhase, timestampMs, getActivePhaseDurationMs(newPhase),
+                    newPhase == PHASE_PLACEMENT && forcedPhaseTimelineEnabled);
+        }
         // During the measurement phases the motor is kept continuously on.
         // In mode 11 this is an active excitation input: the IMU response is
         // recorded as a fingertip/phone vibration-response proxy (VSE), never
@@ -1859,6 +1882,21 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         } else if (newPhase == PHASE_PLACEMENT) {
             // WHY: 配置待ちへ戻ったら本計測外なので画面固定を残さない。
             notifyMeasurementLockReleasedIfNeeded();
+        }
+    }
+
+    private long getActivePhaseDurationMs(int phase) {
+        switch (phase) {
+            case PHASE_PLACEMENT:
+                return getActivePlacementDurationMs();
+            case PHASE_REST:
+                return getActiveRestDurationMs();
+            case PHASE_COLD:
+                return getActiveColdDurationMs();
+            case PHASE_RECOVERY:
+                return getActiveRecoveryDurationMs();
+            default:
+                throw new IllegalArgumentException("Unknown phase " + phase);
         }
     }
 
@@ -2418,7 +2456,8 @@ public class GreenValueAnalyzer implements LifecycleObserver {
     }
 
     // ===== リセット ／ 記録制御 =====
-    public void reset() {
+    public synchronized void reset() {
+        stopPhaseLogging();
         notifyMeasurementLockReleasedIfNeeded();
         imuRecorder.stop();
         vibrationBurstController.stop();
@@ -2449,22 +2488,61 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         resetOscillometricState();
     }
 
-    // ★ 修正: startRecording メソッド
     public void startRecording() {
+        startRecording(null, null);
+    }
+
+    synchronized void startRecording(TaskSelection task, Integer ackVersionCode) {
         clearRecordedData(); // 新しい記録を開始する前に、以前のデータをクリア
         recordingStartTime = System.currentTimeMillis(); // 記録開始時点を記録
-        isRecordingActive = true;
         beatCounter = 0;
         resetOscillometricState();
         forcedPhaseCompletionNotified = false;
         imuRecorder.start();
+        if (task != null) {
+            phaseEvents = new PhaseEventLogger(sessionId, SystemClock.elapsedRealtime(),
+                    message -> Log.i(REALTIME_LOG_TAG, message));
+            if (ackVersionCode != null) {
+                phaseEvents.launchAccepted(recordingStartTime, task, ackVersionCode);
+            }
+        }
         setCurrentPhase(PHASE_PLACEMENT, recordingStartTime);
+        isRecordingActive = true;
+        PhaseEventLogger recording = phaseEvents;
+        if (recording != null) {
+            phaseSnapshotTask = phaseSnapshotExecutor.scheduleAtFixedRate(
+                    () -> recording.snapshot(System.currentTimeMillis(), SystemClock.elapsedRealtime()),
+                    PhaseEventLogger.SNAPSHOT_INTERVAL_MS, PhaseEventLogger.SNAPSHOT_INTERVAL_MS,
+                    TimeUnit.MILLISECONDS);
+        }
     }
 
-    public void stopRecording()  {
+    public synchronized void stopRecording() {
         isRecordingActive = false;
+        stopPhaseLogging();
         finalizeCurrentPhase(System.currentTimeMillis());
         imuRecorder.stop();
+    }
+
+    boolean isProtocolComplete() {
+        PhaseEventLogger recording = phaseEvents;
+        return recording != null && recording.isComplete();
+    }
+
+    private void stopPhaseLogging() {
+        if (phaseEvents != null) {
+            phaseEvents.stop();
+            phaseEvents = null;
+        }
+        if (phaseSnapshotTask != null) {
+            phaseSnapshotTask.cancel(false);
+            phaseSnapshotTask = null;
+        }
+    }
+
+    synchronized void closePhaseLogging() {
+        stopPhaseLogging();
+        phaseSnapshotExecutor.shutdown();
     }
 
     public boolean hasRecordedTrainingData() {
@@ -4359,7 +4437,7 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         }
     }
 
-    public void saveSessionMetaToJson(String name, boolean isMode1) {
+    public void saveSessionMetaToJson(String name, boolean isMode1, TaskSelection task) {
         File downloadFolder = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
         File jsonFile = new File(downloadFolder, name + "_meta.json");
         try {
@@ -4373,6 +4451,10 @@ public class GreenValueAnalyzer implements LifecycleObserver {
             root.put("completed", true);
             root.put("app_version", appVersion);
             root.put("coefficient_version", coefficientVersion);
+            root.put(TaskSelection.TASK_TYPE, task.kind.type);
+            root.put(TaskSelection.TASK_TEXT, task.taskText);
+            root.put(TaskSelection.RECOVERY_TEXT, task.recoveryText);
+            root.put("task_source", task.source);
             root.put("clock", passiveMapPpMode
                     ? "camera_imageinfo_monotonic_ns"
                     : "legacy_elapsed_realtime_compatible_monotonic_ns");

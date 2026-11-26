@@ -3,6 +3,7 @@ package com.nakazawa.realtimeibibp;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
@@ -10,6 +11,7 @@ import android.graphics.Rect;
 import android.net.Uri;
 import android.os.*;
 import android.provider.Settings;
+import android.text.InputFilter;
 import android.util.Log;
 import android.util.DisplayMetrics;
 import android.view.DisplayCutout;
@@ -18,6 +20,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
@@ -59,6 +62,10 @@ public class MainActivity extends AppCompatActivity
     private static final String APP_VERSION = "1.0";
     private static final String COEFFICIENT_VERSION = "2026-04-10-smartphone-baseline-4session";
     private static final String AUTOMATION_LOG_TAG = "RealtimeAutomation";
+    private static final String TASK_PREFERENCES = "task_selection";
+    private static final List<TaskSelection.Kind> MANUAL_TASKS = Arrays.asList(
+            TaskSelection.Kind.HANDGRIP, TaskSelection.Kind.COLD_PRESSOR, TaskSelection.Kind.CUSTOM
+    );
     private static final String MEASUREMENT_LOCK_TAG = "MeasurementLock";
     private static final float CUTOUT_FALLBACK_TOP_DP = 14f;
     private static final float STATUS_BAR_LANDING_MARGIN_DP = 2f;
@@ -74,6 +81,9 @@ public class MainActivity extends AppCompatActivity
     private Button startButton, resetButton, modeBtn/*, bpMeasureButton*/;
     private Button testModeButton; // TEMP: テスト用 後で削除
     private EditText editTextName; private Spinner spinnerLogic;
+    private Spinner taskTypeSpinner;
+    private EditText taskTextInput, recoveryTextInput;
+    private TextView recordingTimeRemaining;
     private TextView /*tvBPMax, tvBPMin,*/tvSBPRealtime,tvDBPRealtime, tvSBPAvg, tvDBPAvg;
     private TextView tvSinSBP, tvSinDBP, tvSinSBPAvg, tvSinDBPAvg; // SinBP(D)用
     private TextView tvSinSBPM, tvSinDBPM, tvSinSBPAvgM, tvSinDBPAvgM; // SinBP(M)用
@@ -115,7 +125,10 @@ public class MainActivity extends AppCompatActivity
     private ExecutorService rlExecutor;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AtomicBoolean persistInProgress = new AtomicBoolean(false);
+    private final ArrayDeque<Runnable> pendingAutomatedStarts = new ArrayDeque<>();
     private CountDownTimer activeCountDownTimer;
+    private TaskSelection currentTask;
+    private boolean protocolCompleted;
     private String currentOutputBaseName = "";
     private String currentSessionId = "";
     private String currentSubjectId = "";
@@ -140,6 +153,7 @@ public class MainActivity extends AppCompatActivity
         super.onCreate(s);
         configureEdgeToEdgeWindow();
         setContentView(R.layout.activity_main);
+        currentTask = TaskSelection.legacy(this::getString);
         
         // 画面の輝度を最大に設定
         setMaxBrightness();
@@ -346,10 +360,15 @@ public class MainActivity extends AppCompatActivity
             v.setVisibility(View.GONE);
         });
 
+        initTaskSelectionUi();
         startButton.setOnClickListener(v -> startRecording());
 
         resetButton.setOnClickListener(v -> {
+            if (isRecording || persistInProgress.get()) {
+                return;
+            }
             analyzer.reset();
+            protocolCompleted = false;
             // 血圧表示もクリア
             tvSBPRealtime.setText("SBP : 0.0");
             tvDBPRealtime.setText("DBP : 0.0");
@@ -365,6 +384,53 @@ public class MainActivity extends AppCompatActivity
         /*bpMeasureButton.setOnClickListener(v ->
                 bpLauncher.launch(new Intent(this, PressureAnalyze.class))
         );*/
+    }
+
+    private void initTaskSelectionUi() {
+        taskTypeSpinner = findViewById(R.id.task_type);
+        taskTextInput = findViewById(R.id.task_text);
+        recoveryTextInput = findViewById(R.id.recovery_text);
+        recordingTimeRemaining = findViewById(R.id.recording_time_remaining);
+
+        List<String> labels = new ArrayList<>();
+        for (TaskSelection.Kind kind : MANUAL_TASKS) {
+            labels.add(getString(kind.label));
+        }
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, R.layout.spinner_item, labels);
+        adapter.setDropDownViewResource(R.layout.spinner_dropdown_item);
+        taskTypeSpinner.setAdapter(adapter);
+
+        InputFilter taskTextFilter = (source, start, end, dest, dstart, dend) -> {
+            String candidate = dest.subSequence(0, dstart).toString()
+                    + source.subSequence(start, end) + dest.subSequence(dend, dest.length());
+            return candidate.isEmpty() || TaskSelection.isValidText(candidate)
+                    ? null : dest.subSequence(dstart, dend);
+        };
+        taskTextInput.setFilters(new InputFilter[] {taskTextFilter});
+        recoveryTextInput.setFilters(new InputFilter[] {taskTextFilter});
+        taskTypeSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                int visibility = MANUAL_TASKS.get(position) == TaskSelection.Kind.CUSTOM
+                        ? View.VISIBLE : View.GONE;
+                taskTextInput.setVisibility(visibility);
+                recoveryTextInput.setVisibility(visibility);
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {
+            }
+        });
+
+        SharedPreferences preferences = getSharedPreferences(TASK_PREFERENCES, MODE_PRIVATE);
+        TaskSelection.Kind saved = TaskSelection.Kind.selectable(
+                preferences.getString(TaskSelection.TASK_TYPE, TaskSelection.Kind.COLD_PRESSOR.type));
+        taskTypeSpinner.setSelection(MANUAL_TASKS.indexOf(
+                saved == null ? TaskSelection.Kind.COLD_PRESSOR : saved));
+        if (saved == TaskSelection.Kind.CUSTOM) {
+            taskTextInput.setText(preferences.getString(TaskSelection.TASK_TEXT, ""));
+            recoveryTextInput.setText(preferences.getString(TaskSelection.RECOVERY_TEXT, ""));
+        }
     }
 
     // ===== Analyzer初期化 =====
@@ -386,7 +452,11 @@ public class MainActivity extends AppCompatActivity
             @Override
             public void onForcedPhaseTimelineCompleted() {
                 runOnUiThread(() -> {
-                    if (isRecording) {
+                    if (isRecording && analyzer.isProtocolComplete()) {
+                        protocolCompleted = true;
+                        if (currentTask.kind != TaskSelection.Kind.LEGACY) {
+                            tvPhaseStatus.setText(R.string.phase_complete);
+                        }
                         Log.i(AUTOMATION_LOG_TAG, "phase timeline completed; stopping sessionId=" + currentSessionId);
                         stopRecordingAndPersist();
                     }
@@ -788,16 +858,23 @@ public class MainActivity extends AppCompatActivity
     }
 
     private String formatPhaseInstruction(GreenValueAnalyzer.OscillometricUiState state) {
+        boolean legacy = currentTask.kind == TaskSelection.Kind.LEGACY;
+        if (protocolCompleted && !legacy && !testModeActive) {
+            return getString(R.string.phase_complete);
+        }
         String remaining = formatRemainingText(state);
         switch (state.phase) {
             case 0:
-                return "指でカメラを軽く覆ってください（押さない）\n" + remaining;
+                return (legacy ? "指でカメラを軽く覆ってください（押さない）"
+                        : getString(R.string.phase_placement)) + "\n" + remaining;
             case 1:
-                return "安静にしてください（" + remaining + "）";
+                return legacy ? "安静にしてください（" + remaining + "）"
+                        : getString(R.string.phase_rest) + "\n" + remaining;
             case 2:
-                return "氷水に手を入れてください（測定する指はそのまま）\n" + remaining;
+                return currentTask.taskText + "\n" + remaining;
             case 3:
-                return "手を出して安静に（" + remaining + "）";
+                return legacy ? currentTask.recoveryText + "（" + remaining + "）"
+                        : currentTask.recoveryText + "\n" + remaining;
             default:
                 return "指でカメラを軽く覆ってください（押さない）";
         }
@@ -1056,6 +1133,18 @@ public class MainActivity extends AppCompatActivity
     }
 
     @Override
+    protected void onDestroy() {
+        if (activeCountDownTimer != null) {
+            activeCountDownTimer.cancel();
+        }
+        if (analyzer != null) {
+            analyzer.closePhaseLogging();
+        }
+        pendingAutomatedStarts.clear();
+        super.onDestroy();
+    }
+
+    @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
@@ -1096,46 +1185,51 @@ public class MainActivity extends AppCompatActivity
 
     // ===== Recording / Training =====
     private void startRecording() {
-        if (isRecording) {
+        if (isRecording || persistInProgress.get()) {
             return;
         }
+        TaskSelection.Kind kind = MANUAL_TASKS.get(taskTypeSpinner.getSelectedItemPosition());
+        String taskText = taskTextInput.getText().toString();
+        String recoveryText = recoveryTextInput.getText().toString();
+        TaskSelection task = TaskSelection.forApp(kind, taskText, recoveryText, this::getString);
+        if (task == null) {
+            EditText invalidInput = TaskSelection.isValidText(taskText) ? recoveryTextInput : taskTextInput;
+            invalidInput.requestFocus();
+            invalidInput.setError(getString(R.string.task_text_error, TaskSelection.MAX_CHARS));
+            return;
+        }
+        getSharedPreferences(TASK_PREFERENCES, MODE_PRIVATE).edit()
+                .putString(TaskSelection.TASK_TYPE, task.kind.type)
+                .putString(TaskSelection.TASK_TEXT, task.taskText)
+                .putString(TaskSelection.RECOVERY_TEXT, task.recoveryText)
+                .apply();
         if (testModeActive) { // TEMP: テスト用 後で削除
             toggleTestMode(); // TEMP: テスト用 後で削除
         } // TEMP: テスト用 後で削除
         String subject = editTextName.getText().toString().trim();
         String baseName = buildManualBaseName(subject);
-        prepareSession(baseName, subject, 0, mode, false);
+        prepareSession(baseName, subject, 0, mode, false, task);
         isRecording = true;
-        analyzer.startRecording();
+        analyzer.startRecording(task, null);
+        modeBtn.setEnabled(false);
+        testModeButton.setEnabled(false);
+        showPhaseInstructions();
         // mode-1または初期状態（mode = -1）の場合は1分、それ以外は5分
         int recordingMinutes = (mode == MODE_1 || mode == -1) ? 1 : 5;
         int recordingMillis = recordingMinutes * 60 * 1000;
         String message = recordingMinutes + "分間の記録を開始しました";
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
 
-        // カウントダウンタイマー＋ポップアップ表示
+        recordingTimeRemaining.setVisibility(View.VISIBLE);
         activeCountDownTimer = new CountDownTimer(recordingMillis, 1000) {
-            AlertDialog timerDialog;
-
             @Override
             public void onTick(long millisUntilFinished) {
-                String msg = "残り " + (millisUntilFinished / 1000) + " 秒";
-                if (timerDialog == null) {
-                    timerDialog = new AlertDialog.Builder(MainActivity.this)
-                            .setTitle("記録中…")
-                            .setMessage(msg)
-                            .setCancelable(false)
-                            .create();
-                    timerDialog.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-                    timerDialog.show();
-                } else {
-                    timerDialog.setMessage(msg);
-                }
+                recordingTimeRemaining.setText(getString(R.string.recording_time_remaining,
+                        (millisUntilFinished + 999) / 1000));
             }
 
             @Override
             public void onFinish() {
-                if (timerDialog != null) timerDialog.dismiss();
                 stopRecordingAndPersist();
                 Toast.makeText(MainActivity.this,
                         "記録を終了しました", Toast.LENGTH_SHORT).show();
@@ -1144,10 +1238,27 @@ public class MainActivity extends AppCompatActivity
         activeCountDownTimer.start();
     }
 
+    private void showPhaseInstructions() {
+        View focused = getCurrentFocus();
+        if (focused != null) {
+            InputMethodManager input = getSystemService(InputMethodManager.class);
+            if (input != null && focused.getWindowToken() != null) {
+                input.hideSoftInputFromWindow(focused.getWindowToken(), 0);
+            }
+            focused.clearFocus();
+        }
+        mainScrollView.post(() -> mainScrollView.scrollTo(0, 0));
+    }
+
     private void stopRecording() {
         if (activeCountDownTimer != null) {
             activeCountDownTimer.cancel();
             activeCountDownTimer = null;
+        }
+        recordingTimeRemaining.setVisibility(View.GONE);
+        if (!isAutomatedSession) {
+            modeBtn.setEnabled(true);
+            testModeButton.setEnabled(true);
         }
         if ((mode >= MODE_3 && mode <= MODE_8) && midiHapticPlayer != null) {
             midiHapticPlayer.stop();
@@ -1182,6 +1293,7 @@ public class MainActivity extends AppCompatActivity
         String outputBaseName = currentOutputBaseName.isEmpty() ? buildManualBaseName(subject) : currentOutputBaseName;
         boolean isMode1 = mode == MODE_1 || mode == -1;
         String sessionId = currentSessionId;
+        TaskSelection task = currentTask;
         Log.i(AUTOMATION_LOG_TAG, "stopRecordingAndPersist begin sessionId=" + sessionId + " hasRecordedData=" + hasRecordedData);
         if (isRecording) {
             stopRecording();
@@ -1198,18 +1310,28 @@ public class MainActivity extends AppCompatActivity
                     analyzer.saveWaveDataToCsv(outputBaseName, isMode1);
                     analyzer.saveImuDataToCsv(outputBaseName, isMode1);
                     analyzer.saveTrainingDataToCsv(outputBaseName, isMode1);
-                    analyzer.saveSessionMetaToJson(outputBaseName, isMode1);
+                    analyzer.saveSessionMetaToJson(outputBaseName, isMode1, task);
                     Log.i("AUTOMATION_SESSION", "SESSION_PERSIST_COMPLETE sessionId=" + sessionId);
                     Log.i(AUTOMATION_LOG_TAG, "stopRecordingAndPersist completed sessionId=" + sessionId);
                 } catch (Exception e) {
                     Log.e(AUTOMATION_LOG_TAG, "stopRecordingAndPersist failed sessionId=" + sessionId, e);
                 } finally {
-                    persistInProgress.set(false);
+                    mainHandler.post(this::finishPersist);
                 }
             });
         } catch (RejectedExecutionException e) {
-            persistInProgress.set(false);
             Log.e(AUTOMATION_LOG_TAG, "stopRecordingAndPersist rejected sessionId=" + sessionId, e);
+            mainHandler.post(this::finishPersist);
+        }
+    }
+
+    private void finishPersist() {
+        persistInProgress.set(false);
+        if (!pendingAutomatedStarts.isEmpty()) {
+            pendingAutomatedStarts.removeFirst().run();
+            if (!pendingAutomatedStarts.isEmpty()) {
+                stopRecordingAndPersist();
+            }
         }
     }
 
@@ -1227,7 +1349,26 @@ public class MainActivity extends AppCompatActivity
         String action = intent.getAction();
         Log.i(AUTOMATION_LOG_TAG, "handleAutomationIntent action=" + action + " sessionId=" + intent.getStringExtra(EXTRA_SESSION_ID));
         if (ACTION_START_AUTOMATED_SESSION.equals(action)) {
-            String sessionId = intent.getStringExtra(EXTRA_SESSION_ID);
+            String sessionId = normalizeSessionId(intent.getStringExtra(EXTRA_SESSION_ID));
+            Map<String, Object> launchExtras = new HashMap<>();
+            Bundle extras = intent.getExtras();
+            if (extras != null) {
+                for (String key : new String[] {TaskSelection.TASK_TYPE, TaskSelection.TASK_TEXT_B64,
+                        TaskSelection.RECOVERY_TEXT_B64, TaskSelection.REQUIRE_IDLE}) {
+                    if (extras.containsKey(key)) {
+                        launchExtras.put(key, extras.get(key));
+                    }
+                }
+            }
+            TaskSelection.LaunchDecision launch = TaskSelection.evaluateLaunch(
+                    launchExtras, isRecording || persistInProgress.get(), this::getString);
+            Integer ackVersionCode = launchExtras.isEmpty() ? null : appVersionCode();
+            if (launch.reason != null) {
+                Log.i("RealtimeSession", PhaseEventLogger.launchRejected(
+                        sessionId, System.currentTimeMillis(), launch.reason, ackVersionCode));
+                return;
+            }
+
             String subjectId = intent.getStringExtra(EXTRA_SUBJECT_ID);
             int sessionNumber = intent.getIntExtra(EXTRA_SESSION_NUMBER, 0);
             int requestedMode = intent.getIntExtra(EXTRA_MODE, MODE_PASSIVE_MAP_PP);
@@ -1237,7 +1378,7 @@ public class MainActivity extends AppCompatActivity
             int testRestMs = intent.getIntExtra(EXTRA_TEST_REST_MS, 0);
             int testPressMs = intent.getIntExtra(EXTRA_TEST_PRESS_MS, 0);
             int testReleaseMs = intent.getIntExtra(EXTRA_TEST_RELEASE_MS, 0);
-            startAutomatedSession(
+            Runnable start = () -> startAutomatedSession(
                     sessionId,
                     subjectId,
                     sessionNumber,
@@ -1247,14 +1388,44 @@ public class MainActivity extends AppCompatActivity
                     testPlacementMs,
                     testRestMs,
                     testPressMs,
-                    testReleaseMs);
+                    testReleaseMs,
+                    launch.selection,
+                    ackVersionCode);
+            if (isRecording || persistInProgress.get()) {
+                // Saving reads the analyzer's current buffers and session metadata.
+                pendingAutomatedStarts.addLast(start);
+                if (isRecording) {
+                    stopRecordingAndPersist();
+                }
+            } else {
+                start.run();
+            }
         } else if (ACTION_STOP_AUTOMATED_SESSION.equals(action)) {
-            stopRecordingAndPersist();
+            Bundle extras = intent.getExtras();
+            Object matchSession = extras != null && extras.containsKey(TaskSelection.MATCH_SESSION)
+                    ? extras.get(TaskSelection.MATCH_SESSION) : false;
+            if (Boolean.FALSE.equals(matchSession)) {
+                pendingAutomatedStarts.clear();
+                stopRecordingAndPersist();
+            } else if (Boolean.TRUE.equals(matchSession) && isRecording
+                    && currentSessionId.equals(intent.getStringExtra(EXTRA_SESSION_ID))) {
+                stopRecordingAndPersist();
+            }
+        }
+    }
+
+    private int appVersionCode() {
+        try {
+            return (int) getPackageManager()
+                    .getPackageInfo(getPackageName(), PackageManager.PackageInfoFlags.of(0))
+                    .getLongVersionCode();
+        } catch (PackageManager.NameNotFoundException e) {
+            throw new IllegalStateException(e);
         }
     }
 
     private void startAutomatedSession(
-            String sessionId,
+            String normalizedSessionId,
             String subjectId,
             int sessionNumber,
             int requestedMode,
@@ -1263,21 +1434,19 @@ public class MainActivity extends AppCompatActivity
             long testPlacementMs,
             long testRestMs,
             long testPressMs,
-            long testReleaseMs) {
-        String normalizedSessionId = normalizeSessionId(sessionId);
+            long testReleaseMs,
+            TaskSelection task,
+            Integer ackVersionCode) {
         String normalizedSubjectId = (subjectId == null || subjectId.trim().isEmpty())
                 ? normalizedSessionId
                 : subjectId.trim();
         Log.i(AUTOMATION_LOG_TAG, "startAutomatedSession sessionId=" + normalizedSessionId
                 + " mode=" + requestedMode + " test_force_phases=" + testForcePhases);
-        if (isRecording) {
-            stopRecordingAndPersist();
-        }
         mode = requestedMode;
         setMode(requestedMode);
         isAutomatedSession = true;
         editTextName.setText(normalizedSubjectId);
-        prepareSession(normalizedSessionId, normalizedSubjectId, sessionNumber, requestedMode, true);
+        prepareSession(normalizedSessionId, normalizedSubjectId, sessionNumber, requestedMode, true, task);
         analyzer.configureForcedPhaseTimeline(
                 testForcePhases,
                 testAutoStop,
@@ -1285,21 +1454,27 @@ public class MainActivity extends AppCompatActivity
                 testRestMs,
                 testPressMs,
                 testReleaseMs);
-        analyzer.startRecording();
         isRecording = true;
+        analyzer.startRecording(task, ackVersionCode);
+        if (ackVersionCode != null) {
+            showPhaseInstructions();
+        }
         Toast.makeText(this, "自動計測を開始しました: " + normalizedSessionId, Toast.LENGTH_SHORT).show();
     }
 
-    private void prepareSession(String baseName, String subjectId, int sessionNumber, int selectedMode, boolean automated) {
+    private void prepareSession(String baseName, String subjectId, int sessionNumber, int selectedMode,
+                                boolean automated, TaskSelection task) {
         currentOutputBaseName = baseName;
         currentSessionId = baseName;
         currentSubjectId = subjectId != null ? subjectId : "";
         currentSessionNumber = sessionNumber;
         isAutomatedSession = automated;
+        currentTask = task;
+        protocolCompleted = false;
         if (!automated) {
             analyzer.configureForcedPhaseTimeline(false, true, 0L, 0L, 0L, 0L);
         }
-            analyzer.configureSession(
+        analyzer.configureSession(
                 currentSessionId,
                 currentSubjectId,
                 currentSessionNumber,
