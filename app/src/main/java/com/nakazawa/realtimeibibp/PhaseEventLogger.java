@@ -11,6 +11,7 @@ final class PhaseEventLogger {
     private final String sessionId;
     private final String recordingId = UUID.randomUUID().toString();
     private final Consumer<String> sink;
+    private final boolean snapshotsAfterComplete;
     private long seq;
     private int phaseIndex;
     private long countdownStartMs;
@@ -19,18 +20,19 @@ final class PhaseEventLogger {
     private boolean complete;
     private boolean stopped;
 
-    PhaseEventLogger(String sessionId, long startElapsedMs, Consumer<String> sink) {
+    PhaseEventLogger(String sessionId, long startElapsedMs, boolean snapshotsAfterComplete, Consumer<String> sink) {
         this.sessionId = sessionId;
         this.lastFrameElapsedMs = startElapsedMs;
         this.sink = sink;
+        this.snapshotsAfterComplete = snapshotsAfterComplete;
     }
 
-    synchronized void launchAccepted(long timestampMs, TaskSelection task, int appVersionCode) {
-        sink.accept(launchAck(sessionId, recordingId, ++seq, timestampMs, task, null, appVersionCode));
+    synchronized void launchAccepted(long timestampMs, TaskSelection task, int appVersionCode, String launchId) {
+        sink.accept(launchAck(sessionId, recordingId, ++seq, timestampMs, task, null, appVersionCode, launchId));
     }
 
-    static String launchRejected(String sessionId, long timestampMs, String reason, int appVersionCode) {
-        return launchAck(sessionId, null, 1, timestampMs, null, reason, appVersionCode);
+    static String launchRejected(String sessionId, long timestampMs, String reason, int appVersionCode, String launchId) {
+        return launchAck(sessionId, null, 1, timestampMs, null, reason, appVersionCode, launchId);
     }
 
     synchronized void phaseChanged(int index, long timestampMs, long durationMs,
@@ -50,7 +52,7 @@ final class PhaseEventLogger {
     }
 
     synchronized void snapshot(long timestampMs, long elapsedMs) {
-        if (complete || stopped) {
+        if (stopped || (complete && !snapshotsAfterComplete)) {
             return;
         }
         boolean framesStalled = elapsedMs - lastFrameElapsedMs >= SNAPSHOT_INTERVAL_MS;
@@ -70,6 +72,10 @@ final class PhaseEventLogger {
         return complete;
     }
 
+    String recordingId() {
+        return recordingId;
+    }
+
     synchronized void stop() {
         stopped = true;
     }
@@ -86,13 +92,14 @@ final class PhaseEventLogger {
 
     private static String launchAck(String sessionId, String recordingId, long seq,
                                     long timestampMs, TaskSelection task, String reason,
-                                    int appVersionCode) {
+                                    int appVersionCode, String launchId) {
         return common("launch_ack", sessionId, recordingId, seq, timestampMs)
                 .append(",\"accepted\":").append(task != null)
                 .append(",\"reason\":").append(quote(reason))
                 .append(",\"task_type\":").append(quote(task == null ? null : task.kind.type))
                 .append(",\"task_source\":").append(quote(task == null ? null : task.source))
-                .append(",\"app_version_code\":").append(appVersionCode).append('}').toString();
+                .append(",\"app_version_code\":").append(appVersionCode)
+                .append(",\"launch_id\":").append(quote(launchId)).append('}').toString();
     }
 
     private static StringBuilder common(String event, String sessionId, String recordingId,
@@ -104,7 +111,7 @@ final class PhaseEventLogger {
                 .append(",\"timestamp_ms\":").append(timestampMs);
     }
 
-    // Only the session ID is arbitrary text. Escape it so each event occupies one log line.
+    // Escape arbitrary intent strings so each event occupies one log line.
     private static String quote(String value) {
         if (value == null) {
             return "null";

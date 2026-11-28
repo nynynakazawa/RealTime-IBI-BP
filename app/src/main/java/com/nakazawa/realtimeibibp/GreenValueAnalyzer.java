@@ -18,7 +18,6 @@ import androidx.annotation.OptIn;
 import androidx.camera.core.*;
 import androidx.camera.lifecycle.ProcessCameraProvider;
 import androidx.core.content.ContextCompat;
-import androidx.lifecycle.LifecycleObserver;
 import androidx.lifecycle.LifecycleOwner;
 import androidx.camera.camera2.interop.Camera2Interop;
 import androidx.camera.camera2.interop.Camera2CameraInfo;
@@ -28,7 +27,6 @@ import com.github.mikephil.charting.components.XAxis;
 import com.github.mikephil.charting.components.YAxis;
 import com.github.mikephil.charting.data.*;
 import com.google.common.util.concurrent.ListenableFuture;
-import com.nakazawa.realtimeibibp.bp.RealtimeMapPpModels;
 import java.io.*;
 import java.nio.ByteBuffer;
 import java.text.SimpleDateFormat;
@@ -38,15 +36,13 @@ import java.util.Locale;
 import android.graphics.Color;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.TotalCaptureResult;
-import com.nakazawa.realtimeibibp.session.BPPostprocessReplay;
-import com.nakazawa.realtimeibibp.session.CsvFormatUtils;
-import com.nakazawa.realtimeibibp.session.RealtimeBaselineReplay;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
-public class GreenValueAnalyzer implements LifecycleObserver {
+public class GreenValueAnalyzer {
     private static final String REALTIME_LOG_TAG = "RealtimeSession";
-    private static final int DEFAULT_FPS = 30;
+    static final int DEFAULT_FPS = 30;
     private static final double ROI_CENTER_INSET_RATIO = 0.30;
     private static final int ROI_SAMPLE_STRIDE = 4;
     private static final double GREEN_BASELINE_ALPHA = 0.02;
@@ -72,7 +68,7 @@ public class GreenValueAnalyzer implements LifecycleObserver {
     public static final double CONTACT_AREA_MAX = 18_000.0;
     private static final int IN_ZONE_SAMPLE_COUNT = 64;
     private static final int IN_ZONE_SAMPLE_GRID_SIZE = 8;
-    private static final int PHASE_PLACEMENT = 0;
+    static final int PHASE_PLACEMENT = 0;
     private static final int PHASE_REST = 1;
     private static final int PHASE_COLD = 2;
     private static final int PHASE_RECOVERY = 3;
@@ -233,15 +229,16 @@ public class GreenValueAnalyzer implements LifecycleObserver {
     }
 
     public interface ForcedPhaseCompletionListener {
-        void onForcedPhaseTimelineCompleted();
+        void onForcedPhaseTimelineCompleted(String recordingId);
         default void onMeasurementLockRequested() {}
         default void onMeasurementLockReleased() {}
     }
 
     // ===== UI =====
     private final Context ctx;
-    private final LineChart chart;
-    private final TextView tvValue, tvIbi, tvMsg, tvSd, tvHr, tvSmIbi, tvSmHr;
+    private final LifecycleOwner cameraLifecycle;
+    private LineChart chart;
+    private TextView tvValue, tvIbi, tvSd, tvHr, tvSmIbi, tvSmHr;
 
     // ===== グラフデータ =====
     private final List<Entry> entries = new ArrayList<>();
@@ -262,170 +259,12 @@ public class GreenValueAnalyzer implements LifecycleObserver {
     // Sin波の位相オフセット（遅延補正用、-1.0～1.0の範囲、正の値で前方シフト）
     private double sinPhaseOffset = DEFAULT_SIN_PHASE_OFFSET;  // 表示用の位相を少しだけ前へ寄せる
 
-    // ===== 記録 =====
-    private final List<Double> recValue = new ArrayList<>(),
-            recGreenRaw = new ArrayList<>(),
-            recIbi   = new ArrayList<>(),
-            recSd    = new ArrayList<>(),
-            recSmIbi = new ArrayList<>(),
-            recSmBpm = new ArrayList<>();
-    private final List<Long>   recValTs = new ArrayList<>(),
-            recIbiTs = new ArrayList<>();
-    private final List<Double> recYMean = new ArrayList<>();
-    private final List<Double> recUMean = new ArrayList<>();
-    private final List<Double> recVMean = new ArrayList<>();
-    private final List<Double> recRMean = new ArrayList<>();
-    private final List<Double> recGMean = new ArrayList<>();
-    private final List<Double> recBMean = new ArrayList<>();
-    private final List<Double> recContactArea = new ArrayList<>();
-    private final List<Double> recTouchPressure = new ArrayList<>();
-    private final List<Double> recTouchCx = new ArrayList<>();
-    private final List<Double> recTouchCy = new ArrayList<>();
-    private final List<Double> recTouchMajor = new ArrayList<>();
-    private final List<Double> recTouchMinor = new ArrayList<>();
-    private final List<Integer> recTouchValid = new ArrayList<>();
-    private final List<Integer> recPhase = new ArrayList<>();
-    private final List<Double> recPressTarget = new ArrayList<>();
-    private final List<Long> recElapsedNs = new ArrayList<>();
-    private final List<Long> recCallbackElapsedNs = new ArrayList<>();
-    private final List<Integer> recVibState = new ArrayList<>();
-    private final List<Integer> recBurstId = new ArrayList<>();
-    
-    // ===== Sin波記録用 =====
-    private final List<Double> recSinWave = new ArrayList<>();  // 理想曲線の値
-    private final List<Double> recSinAmplitude = new ArrayList<>();  // 振幅
-    private final List<Double> recSinMean = new ArrayList<>();  // 平均値
-    private final List<Double> recSinIBI = new ArrayList<>();  // IBI
-    private final List<Long> recSinTs = new ArrayList<>();  // タイムスタンプ
+    private RecordingData recorded;
     private long lastRecordedSinCurveEndTime = 0;
-
-    // ===== 学習用データ記録 =====
-    private final List<Long> recTrainingTs = new ArrayList<>();  // タイムスタンプ
-    // Method1 (RealtimeBP) 特徴量
-    private final List<Double> recM1_A = new ArrayList<>();
-    private final List<Double> recM1_HR = new ArrayList<>();
-    private final List<Double> recM1_V2P_relTTP = new ArrayList<>();
-    private final List<Double> recM1_P2V_relTTP = new ArrayList<>();
-    private final List<Double> recM1_SBP = new ArrayList<>();
-    private final List<Double> recM1_DBP = new ArrayList<>();
-    private final List<Double> recM1_IbiInput = new ArrayList<>();
-    private final List<Double> recM1_SmoothedIbi = new ArrayList<>();
-    private final List<Integer> recM1_UsedSmoothedIbi = new ArrayList<>();
-    private final List<Double> recM1_A_Used = new ArrayList<>();
-    private final List<Double> recM1_HR_Used = new ArrayList<>();
-    private final List<Double> recM1_V2P_relTTP_Used = new ArrayList<>();
-    private final List<Double> recM1_P2V_relTTP_Used = new ArrayList<>();
-    private final List<Double> recM1_SBP_Raw = new ArrayList<>();
-    private final List<Double> recM1_DBP_Raw = new ArrayList<>();
-    private final List<Integer> recM1_ClampApplied = new ArrayList<>();
-    private final List<Integer> recM1_FeatureClampApplied = new ArrayList<>();
-    private final List<Integer> recM1_OutputValid = new ArrayList<>();
-    private final List<String> recM1_FeatureClampReason = new ArrayList<>();
-    private final List<String> recM1_RejectReason = new ArrayList<>();
-    // Method2 (SinBP) 特徴量
-    private final List<Double> recM2_A = new ArrayList<>();
-    private final List<Double> recM2_HR = new ArrayList<>();
-    private final List<Double> recM2_V2P_relTTP = new ArrayList<>();
-    private final List<Double> recM2_P2V_relTTP = new ArrayList<>();
-    private final List<Double> recM2_E = new ArrayList<>();
-    private final List<Double> recM2_Stiffness = new ArrayList<>();
-    private final List<Double> recM2_SBP = new ArrayList<>();
-    private final List<Double> recM2_DBP = new ArrayList<>();
-    private final List<Double> recM2_Mean = new ArrayList<>();
-    private final List<Double> recM2_Phi = new ArrayList<>();
-    private final List<Double> recM2_SinPhi = new ArrayList<>();
-    private final List<Double> recM2_CosPhi = new ArrayList<>();
-    private final List<Double> recM2_FitA = new ArrayList<>();
-    private final List<Double> recM2_FitB = new ArrayList<>();
-    private final List<Double> recM2_IbiCurrent = new ArrayList<>();
-    private final List<Double> recM2_SmoothedIbi = new ArrayList<>();
-    private final List<Integer> recM2_UsedSmoothedIbi = new ArrayList<>();
-    private final List<Double> recM2_A_Used = new ArrayList<>();
-    private final List<Double> recM2_HR_Used = new ArrayList<>();
-    private final List<Double> recM2_V2P_relTTP_Used = new ArrayList<>();
-    private final List<Double> recM2_P2V_relTTP_Used = new ArrayList<>();
-    private final List<Double> recM2_E_Used = new ArrayList<>();
-    private final List<Double> recM2_Stiffness_Used = new ArrayList<>();
-    private final List<Integer> recM2_BeatSampleCount = new ArrayList<>();
-    private final List<Double> recM2_BeatMin = new ArrayList<>();
-    private final List<Double> recM2_BeatMax = new ArrayList<>();
-    private final List<Double> recM2_BeatRange = new ArrayList<>();
-    private final List<Double> recM2_BeatStd = new ArrayList<>();
-    private final List<Double> recM2_SystoleRatio = new ArrayList<>();
-    private final List<Double> recM2_DiastoleRatio = new ArrayList<>();
-    private final List<Double> recM2_SBP_Raw = new ArrayList<>();
-    private final List<Double> recM2_DBP_Raw = new ArrayList<>();
-    private final List<Double> recM2_SBP_Base = new ArrayList<>();
-    private final List<Double> recM2_DBP_Base = new ArrayList<>();
-    private final List<Double> recM2_SBP_Correction = new ArrayList<>();
-    private final List<Double> recM2_DBP_Correction = new ArrayList<>();
-    private final List<Double> recM2_SBP_AttemptFinal = new ArrayList<>();
-    private final List<Double> recM2_DBP_AttemptFinal = new ArrayList<>();
-    private final List<Integer> recM2_ConstraintApplied = new ArrayList<>();
-    private final List<Integer> recM2_ClampApplied = new ArrayList<>();
-    private final List<Integer> recM2_FeatureClampApplied = new ArrayList<>();
-    private final List<Integer> recM2_OutputValid = new ArrayList<>();
-    private final List<String> recM2_FeatureClampReason = new ArrayList<>();
-    private final List<String> recM2_RejectReason = new ArrayList<>();
-    // Method3 (SinBP_M) 特徴量
-    private final List<Double> recM3_A = new ArrayList<>();
-    private final List<Double> recM3_HR = new ArrayList<>();
-    private final List<Double> recM3_Mean = new ArrayList<>();
-    private final List<Double> recM3_Phi = new ArrayList<>();
-    private final List<Double> recM3_SBP = new ArrayList<>();
-    private final List<Double> recM3_DBP = new ArrayList<>();
-    private final List<Double> recM3_SinPhi = new ArrayList<>();
-    private final List<Double> recM3_CosPhi = new ArrayList<>();
-    private final List<Double> recM3_FitA = new ArrayList<>();
-    private final List<Double> recM3_FitB = new ArrayList<>();
-    private final List<Double> recM3_FitRMSE = new ArrayList<>();
-    private final List<Double> recM3_IbiCurrent = new ArrayList<>();
-    private final List<Double> recM3_SmoothedIbi = new ArrayList<>();
-    private final List<Integer> recM3_UsedSmoothedIbi = new ArrayList<>();
-    private final List<Double> recM3_A_Used = new ArrayList<>();
-    private final List<Double> recM3_HR_Used = new ArrayList<>();
-    private final List<Double> recM3_Mean_Used = new ArrayList<>();
-    private final List<Double> recM3_SinPhi_Used = new ArrayList<>();
-    private final List<Double> recM3_CosPhi_Used = new ArrayList<>();
-    private final List<Integer> recM3_BeatSampleCount = new ArrayList<>();
-    private final List<Double> recM3_BeatMin = new ArrayList<>();
-    private final List<Double> recM3_BeatMax = new ArrayList<>();
-    private final List<Double> recM3_BeatRange = new ArrayList<>();
-    private final List<Double> recM3_BeatStd = new ArrayList<>();
-    private final List<Double> recM3_SystoleRatio = new ArrayList<>();
-    private final List<Double> recM3_DiastoleRatio = new ArrayList<>();
-    private final List<Double> recM3_SBP_Raw = new ArrayList<>();
-    private final List<Double> recM3_DBP_Raw = new ArrayList<>();
-    private final List<Double> recM3_SBP_AttemptFinal = new ArrayList<>();
-    private final List<Double> recM3_DBP_AttemptFinal = new ArrayList<>();
-    private final List<Integer> recM3_ConstraintApplied = new ArrayList<>();
-    private final List<Integer> recM3_ClampApplied = new ArrayList<>();
-    private final List<Integer> recM3_FeatureClampApplied = new ArrayList<>();
-    private final List<Integer> recM3_OutputValid = new ArrayList<>();
-    private final List<String> recM3_FeatureClampReason = new ArrayList<>();
-    private final List<String> recM3_RejectReason = new ArrayList<>();
-    private final List<Integer> recBeatIndex = new ArrayList<>();
-    private final List<Integer> recModeIndex = new ArrayList<>();
-    private final List<Integer> recIso = new ArrayList<>();
-    private final List<Long> recExposureTime = new ArrayList<>();
-    private final List<Integer> recWhiteBalanceMode = new ArrayList<>();
-    private final List<Double> recFocusDistance = new ArrayList<>();
-    private final List<Double> recFNumber = new ArrayList<>();
-    private final List<Double> recAperture = new ArrayList<>();
-    private final List<Double> recSensorSensitivity = new ArrayList<>();
-    private final List<Double> recColorTemperature = new ArrayList<>();
-    private final List<Integer> recFps = new ArrayList<>();
-    private final List<Integer> recIsValidBeat = new ArrayList<>();
-    private final List<Integer> recArtifactFlag = new ArrayList<>();
-    private final List<Double> recBeatMedianContactArea = new ArrayList<>();
-    private final List<Double> recBeatMedianTouchPressure = new ArrayList<>();
-    private final List<Double> recBeatMedianYMean = new ArrayList<>();
-    private final List<Double> recBeatMedianUMean = new ArrayList<>();
-    private final List<Double> recBeatMedianVMean = new ArrayList<>();
-    private final List<Integer> recBeatPhase = new ArrayList<>();
 
     // ===== 状態 =====
     private boolean camOpen;
+    private boolean closed;
     private double  IBI;
     private volatile boolean isRecordingActive = false;
     private final ScheduledExecutorService phaseSnapshotExecutor = Executors.newSingleThreadScheduledExecutor();
@@ -520,10 +359,8 @@ public class GreenValueAnalyzer implements LifecycleObserver {
 
     // ===== ハンドラ =====
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private final ExecutorService autosaveExecutor = Executors.newSingleThreadExecutor();
-    private final Object trainingCsvSaveLock = new Object();
-    private final Object autosaveStateLock = new Object();
-    private boolean trainingAutosaveInFlight = false;
+    private final ExecutorService persistenceExecutor = Executors.newSingleThreadExecutor();
+    private volatile boolean trainingAutosaveInFlight = false;
     private final VibrationBurstController vibrationBurstController;
     private final ImuRecorder imuRecorder;
 
@@ -578,8 +415,8 @@ public class GreenValueAnalyzer implements LifecycleObserver {
                                 float focusDistance, float aperture, float sensorSensitivity,
                                 String awbGainText, double fps);
     }
-    private CameraInfoCallback cameraInfoCallback;
-    private OscillometricUiCallback oscillometricUiCallback;
+    private volatile CameraInfoCallback cameraInfoCallback;
+    private volatile OscillometricUiCallback oscillometricUiCallback;
     private ForcedPhaseCompletionListener forcedPhaseCompletionListener;
     public void setCameraInfoCallback(CameraInfoCallback callback) {
         this.cameraInfoCallback = callback;
@@ -651,7 +488,7 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         return forcedPhaseTimelineEnabled ? forcedRecoveryDurationMs : RECOVERY_PHASE_DURATION_MS;
     }
 
-    public void setTestModeActive(boolean active) { // TEMP: テスト用 後で削除
+    public synchronized void setTestModeActive(boolean active) { // TEMP: テスト用 後で削除
         testModeActive = active; // TEMP: テスト用 後で削除
         if (testModeActive && !isRecordingActive) { // TEMP: テスト用 後で削除
             resetOscillometricState(); // TEMP: テスト用 後で削除
@@ -810,7 +647,7 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         return dx * dx + dy * dy <= 1.0;
     }
 
-    public void setTouchTargetGeometry(
+    public synchronized void setTouchTargetGeometry(
             int screenWidthPx,
             int screenHeightPx,
             float overlayWidthPx,
@@ -864,7 +701,9 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         // other modes, but do not render it during passive MAP/PP capture.
         if (idealCurveDataSet != null) {
             idealCurveDataSet.setVisible(!enabled);
-            chart.invalidate();
+            if (chart != null) {
+                chart.invalidate();
+            }
         }
         // The camera selector is fixed to the front camera for this app. Do not
         // rebind here: the analyzer is already active and rebinding without a
@@ -903,27 +742,19 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         }
     }
 
-    public void setDeviceDensity(float density) {
+    public synchronized void setDeviceDensity(float density) {
         // WHY: 未取得/異常値なら基準密度に戻し、Pixel 8では係数1で従来px^2と一致させる。
         deviceDensity = density > 0f ? density : REFERENCE_DENSITY;
     }
 
     // ===== コンストラクタ =====
-    public GreenValueAnalyzer(
-            Context c, LineChart lc,
-            TextView tvV, TextView tvI, TextView tvM,
-            TextView tvSd, TextView tvHr,
-            TextView tvSmI, TextView tvSmH) {
-
-        ctx      = c; chart = lc;
-        tvValue  = tvV; tvIbi = tvI; tvMsg = tvM;
-        this.tvSd = tvSd; this.tvHr = tvHr;
-        tvSmIbi = tvSmI; tvSmHr = tvSmH;
+    GreenValueAnalyzer(Context context, LifecycleOwner cameraLifecycle) {
+        ctx = context.getApplicationContext();
+        this.cameraLifecycle = cameraLifecycle;
         vibrationBurstController = new VibrationBurstController(ctx);
         imuRecorder = new ImuRecorder(ctx, vibrationBurstController, this::getCurrentPhaseForImu);
+        recorded = newRecordingData();
 
-        chart.getLegend().setEnabled(true);  // 凡例を有効化
-        
         // 実測波形データセット
         dataSet = new LineDataSet(entries, "実測波形");
         dataSet.setLineWidth(2);
@@ -942,6 +773,18 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         // 実線表示（破線を無効化）
 
         data = new LineData(dataSet, idealCurveDataSet);
+    }
+
+    void attachViews(LineChart chart, TextView tvValue, TextView tvIbi, TextView tvSd,
+                     TextView tvHr, TextView tvSmIbi, TextView tvSmHr) {
+        this.chart = chart;
+        this.tvValue = tvValue;
+        this.tvIbi = tvIbi;
+        this.tvSd = tvSd;
+        this.tvHr = tvHr;
+        this.tvSmIbi = tvSmIbi;
+        this.tvSmHr = tvSmHr;
+        chart.getLegend().setEnabled(true);
         chart.setData(data);
         chart.getDescription().setEnabled(false);
         chart.getLegend().setTextColor(Color.WHITE);  // 凡例の文字色を白に
@@ -959,13 +802,21 @@ public class GreenValueAnalyzer implements LifecycleObserver {
 
         chart.getAxisRight().setEnabled(false);
 
-        ((LifecycleOwner) ctx).getLifecycle().addObserver(this);
-        startCamera();
+    }
+
+    void detachViews() {
+        chart = null;
+        tvValue = tvIbi = tvSd = tvHr = tvSmIbi = tvSmHr = null;
+        setCameraInfoCallback(null);
+        setOscillometricUiCallback(null);
     }
 
     // ===== ロジック選択 =====
-    public void setActiveLogic(String n) {
-        this.activeLogic = n;                // ★修正
+    public synchronized void setActiveLogic(String n) {
+        if (isRecordingActive) {
+            return;
+        }
+        this.activeLogic = n;
         LogicProcessor logicProcessor = logicMap.computeIfAbsent(n, k -> {
             switch (k) {
                 default:       return new Logic1();
@@ -974,7 +825,7 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         });
         
         // アクティブなロジックに応じてRealtimeBPとSinBPDistortionの参照を更新
-        if (logicProcessor instanceof BaseLogic) {
+        if (!passiveMapPpMode && logicProcessor instanceof BaseLogic) {
             BaseLogic logic = (BaseLogic) logicProcessor;
             if (bpEstimator != null) {
                 bpEstimator.setLogicRef(logic);
@@ -986,6 +837,10 @@ public class GreenValueAnalyzer implements LifecycleObserver {
                 sinBPModel.setLogicRef(logic);
             }
         }
+    }
+
+    synchronized String getActiveLogic() {
+        return activeLogic;
     }
 
     public double getLatestIbi() { return IBI; }
@@ -1014,15 +869,17 @@ public class GreenValueAnalyzer implements LifecycleObserver {
 
     // ===== カメラ起動 =====
     public void startCamera() {
+        if (closed || camOpen) return;
         // Keep Mode 11's legacy BP callbacks disabled even if the camera is
         // started after the mode has already been selected.
         setLegacyEstimatorsEnabled(!passiveMapPpMode);
 
-        if (camOpen) return;
+        camOpen = true;
         ListenableFuture<ProcessCameraProvider> f =
                 ProcessCameraProvider.getInstance(ctx);
 
         f.addListener(() -> {
+            if (closed) return;
             try {
                 ProcessCameraProvider p = f.get();
                 bindImageAnalysis(p);   // bindAnalysis → bindImageAnalysis
@@ -1093,18 +950,22 @@ public class GreenValueAnalyzer implements LifecycleObserver {
                 currentColorTemperature = 0.0f;
 
                                  // コールバックでUIに反映
-                 if (cameraInfoCallback != null) {
-                     cameraInfoCallback.onCameraInfoUpdated(
+                 CameraInfoCallback callback = cameraInfoCallback;
+                 if (callback != null) {
+                     callback.onCameraInfoUpdated(
                              fNumberValue, isoValue, exposureTimeValue, 0.0f, // 色温度は直接APIが無いため表示側ではAWB gainを使う。
                              wbModeValue, focusValue, fNumberValue, isoValue,
                              awbGainText, currentFps
                      );
                  }
                  
-                 // RealtimeBPにISO値を更新
-                 if (isoValue >= 0 && bpEstimator != null) {
-                     bpEstimator.updateISO(isoValue);
-                 }
+                if (isoValue >= 0) {
+                    // The processing controls must keep receiving ISO even between Activities.
+                    ui.post(() -> applyCameraIso(isoValue));
+                    if (bpEstimator != null) {
+                        bpEstimator.updateISO(isoValue);
+                    }
+                }
             }
         });
 
@@ -1123,7 +984,7 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         imageAnalysis.setAnalyzer(processingExecutor, this::processImage);
 
         Camera boundCamera = cameraProvider.bindToLifecycle(
-                (LifecycleOwner) ctx,
+                cameraLifecycle,
                 cameraSelector,
                 imageAnalysis);
         Integer timestampSource = Camera2CameraInfo.from(boundCamera.getCameraInfo())
@@ -1145,6 +1006,18 @@ public class GreenValueAnalyzer implements LifecycleObserver {
     // ===== フレーム解析 =====
     @OptIn(markerClass = ExperimentalGetImage.class)
     private void processImage(ImageProxy proxy) {
+        try {
+            // Stop takes the same monitor as the entire frame, including beat and waveform appends.
+            synchronized (this) {
+                processFrame(proxy);
+            }
+        } finally {
+            proxy.close();
+        }
+    }
+
+    @OptIn(markerClass = ExperimentalGetImage.class)
+    private void processFrame(ImageProxy proxy) {
         Image img = proxy.getImage();
         if (img != null &&
                 img.getFormat() == ImageFormat.YUV_420_888) {
@@ -1213,247 +1086,247 @@ public class GreenValueAnalyzer implements LifecycleObserver {
 
                     // ★ isRecordingActive フラグが true の場合のみデータを記録
                     if (isRecordingActive && isDetectionValid()) {
-                        recIbi.add(r.getIbi());
-                        recSd.add(r.getBpmSd());
+                        recorded.recIbi.add(r.getIbi());
+                        recorded.recSd.add(r.getBpmSd());
                         long currentTimestamp = frameTimestampMs;
-                        recIbiTs.add(currentTimestamp);
+                        recorded.recIbiTs.add(currentTimestamp);
                         
                         // 学習用データの記録（IBIが更新されたタイミングで記録）
                         // IBIが前回と異なる場合（新しい拍が検出された場合）のみ記録
-                        boolean isNewBeat = recIbi.size() == 1 || 
-                            (recIbi.size() > 1 && Double.compare(recIbi.get(recIbi.size() - 1), recIbi.get(recIbi.size() - 2)) != 0);
+                        boolean isNewBeat = recorded.recIbi.size() == 1 ||
+                            (recorded.recIbi.size() > 1 && Double.compare(recorded.recIbi.get(recorded.recIbi.size() - 1), recorded.recIbi.get(recorded.recIbi.size() - 2)) != 0);
                         
                         if (isNewBeat) {
-                            recTrainingTs.add(currentTimestamp);
+                            recorded.recTrainingTs.add(currentTimestamp);
                             beatCounter += 1;
-                            recBeatIndex.add(beatCounter);
-                            recModeIndex.add(activeMode);
-                            recIso.add(currentISO);
-                            recExposureTime.add(currentExposureTime);
-                            recWhiteBalanceMode.add(currentWhiteBalanceMode);
-                            recFocusDistance.add((double) currentFocusDistance);
-                            recFNumber.add((double) currentFNumber);
-                            recAperture.add((double) currentAperture);
-                            recSensorSensitivity.add((double) currentSensorSensitivity);
-                            recColorTemperature.add((double) currentColorTemperature);
-                            recFps.add((int) Math.round(currentFps));
-                            recIsValidBeat.add(isDetectionValid() ? 1 : 0);
-                            recArtifactFlag.add(0);
+                            recorded.recBeatIndex.add(beatCounter);
+                            recorded.recModeIndex.add(activeMode);
+                            recorded.recIso.add(currentISO);
+                            recorded.recExposureTime.add(currentExposureTime);
+                            recorded.recWhiteBalanceMode.add(currentWhiteBalanceMode);
+                            recorded.recFocusDistance.add((double) currentFocusDistance);
+                            recorded.recFNumber.add((double) currentFNumber);
+                            recorded.recAperture.add((double) currentAperture);
+                            recorded.recSensorSensitivity.add((double) currentSensorSensitivity);
+                            recorded.recColorTemperature.add((double) currentColorTemperature);
+                            recorded.recFps.add((int) Math.round(currentFps));
+                            recorded.recIsValidBeat.add(isDetectionValid() ? 1 : 0);
+                            recorded.recArtifactFlag.add(0);
                             appendBeatContextMetrics();
                             
                             // Method1 (RealtimeBP) 特徴量
                             if (bpEstimator != null) {
-                                recM1_A.add(bpEstimator.getLastAmplitude());
-                                recM1_HR.add(bpEstimator.getLastValidHr());
-                                recM1_V2P_relTTP.add(bpEstimator.getLastValleyToPeakRelTTP());
-                                recM1_P2V_relTTP.add(bpEstimator.getLastPeakToValleyRelTTP());
-                                recM1_SBP.add(bpEstimator.getLastSbp());
-                                recM1_DBP.add(bpEstimator.getLastDbp());
-                                recM1_IbiInput.add(bpEstimator.getLastInputIbiMs());
-                                recM1_SmoothedIbi.add(bpEstimator.getLastSmoothedIbiMs());
-                                recM1_UsedSmoothedIbi.add(bpEstimator.getLastUsedSmoothedIbi());
-                                recM1_A_Used.add(bpEstimator.getLastUsedAmplitude());
-                                recM1_HR_Used.add(bpEstimator.getLastUsedHr());
-                                recM1_V2P_relTTP_Used.add(bpEstimator.getLastUsedValleyToPeakRelTTP());
-                                recM1_P2V_relTTP_Used.add(bpEstimator.getLastUsedPeakToValleyRelTTP());
-                                recM1_SBP_Raw.add(bpEstimator.getLastRawSbp());
-                                recM1_DBP_Raw.add(bpEstimator.getLastRawDbp());
-                                recM1_ClampApplied.add(bpEstimator.getLastClampApplied());
-                                recM1_FeatureClampApplied.add(bpEstimator.getLastFeatureClampApplied());
-                                recM1_OutputValid.add(bpEstimator.getLastOutputValid());
-                                recM1_FeatureClampReason.add(bpEstimator.getLastFeatureClampReason());
-                                recM1_RejectReason.add(bpEstimator.getLastRejectReason());
+                                recorded.recM1_A.add(bpEstimator.getLastAmplitude());
+                                recorded.recM1_HR.add(bpEstimator.getLastValidHr());
+                                recorded.recM1_V2P_relTTP.add(bpEstimator.getLastValleyToPeakRelTTP());
+                                recorded.recM1_P2V_relTTP.add(bpEstimator.getLastPeakToValleyRelTTP());
+                                recorded.recM1_SBP.add(bpEstimator.getLastSbp());
+                                recorded.recM1_DBP.add(bpEstimator.getLastDbp());
+                                recorded.recM1_IbiInput.add(bpEstimator.getLastInputIbiMs());
+                                recorded.recM1_SmoothedIbi.add(bpEstimator.getLastSmoothedIbiMs());
+                                recorded.recM1_UsedSmoothedIbi.add(bpEstimator.getLastUsedSmoothedIbi());
+                                recorded.recM1_A_Used.add(bpEstimator.getLastUsedAmplitude());
+                                recorded.recM1_HR_Used.add(bpEstimator.getLastUsedHr());
+                                recorded.recM1_V2P_relTTP_Used.add(bpEstimator.getLastUsedValleyToPeakRelTTP());
+                                recorded.recM1_P2V_relTTP_Used.add(bpEstimator.getLastUsedPeakToValleyRelTTP());
+                                recorded.recM1_SBP_Raw.add(bpEstimator.getLastRawSbp());
+                                recorded.recM1_DBP_Raw.add(bpEstimator.getLastRawDbp());
+                                recorded.recM1_ClampApplied.add(bpEstimator.getLastClampApplied());
+                                recorded.recM1_FeatureClampApplied.add(bpEstimator.getLastFeatureClampApplied());
+                                recorded.recM1_OutputValid.add(bpEstimator.getLastOutputValid());
+                                recorded.recM1_FeatureClampReason.add(bpEstimator.getLastFeatureClampReason());
+                                recorded.recM1_RejectReason.add(bpEstimator.getLastRejectReason());
                             } else {
-                                recM1_A.add(0.0);
-                                recM1_HR.add(0.0);
-                                recM1_V2P_relTTP.add(0.0);
-                                recM1_P2V_relTTP.add(0.0);
-                                recM1_SBP.add(0.0);
-                                recM1_DBP.add(0.0);
-                                recM1_IbiInput.add(0.0);
-                                recM1_SmoothedIbi.add(0.0);
-                                recM1_UsedSmoothedIbi.add(0);
-                                recM1_A_Used.add(0.0);
-                                recM1_HR_Used.add(0.0);
-                                recM1_V2P_relTTP_Used.add(0.0);
-                                recM1_P2V_relTTP_Used.add(0.0);
-                                recM1_SBP_Raw.add(0.0);
-                                recM1_DBP_Raw.add(0.0);
-                                recM1_ClampApplied.add(0);
-                                recM1_FeatureClampApplied.add(0);
-                                recM1_OutputValid.add(0);
-                                recM1_FeatureClampReason.add("estimator_missing");
-                                recM1_RejectReason.add("estimator_missing");
+                                recorded.recM1_A.add(0.0);
+                                recorded.recM1_HR.add(0.0);
+                                recorded.recM1_V2P_relTTP.add(0.0);
+                                recorded.recM1_P2V_relTTP.add(0.0);
+                                recorded.recM1_SBP.add(0.0);
+                                recorded.recM1_DBP.add(0.0);
+                                recorded.recM1_IbiInput.add(0.0);
+                                recorded.recM1_SmoothedIbi.add(0.0);
+                                recorded.recM1_UsedSmoothedIbi.add(0);
+                                recorded.recM1_A_Used.add(0.0);
+                                recorded.recM1_HR_Used.add(0.0);
+                                recorded.recM1_V2P_relTTP_Used.add(0.0);
+                                recorded.recM1_P2V_relTTP_Used.add(0.0);
+                                recorded.recM1_SBP_Raw.add(0.0);
+                                recorded.recM1_DBP_Raw.add(0.0);
+                                recorded.recM1_ClampApplied.add(0);
+                                recorded.recM1_FeatureClampApplied.add(0);
+                                recorded.recM1_OutputValid.add(0);
+                                recorded.recM1_FeatureClampReason.add("estimator_missing");
+                                recorded.recM1_RejectReason.add("estimator_missing");
                             }
                             
                             // Method2 (SinBP_D) 特徴量
                             if (sinBPDistortion != null) {
-                                recM2_A.add(sinBPDistortion.getCurrentRegressionAmplitude());
-                                recM2_HR.add(sinBPDistortion.getCurrentHR());
-                                recM2_V2P_relTTP.add(sinBPDistortion.getCurrentValleyToPeakRelTTP());
-                                recM2_P2V_relTTP.add(sinBPDistortion.getCurrentPeakToValleyRelTTP());
-                                recM2_E.add(sinBPDistortion.getCurrentDistortion());
-                                recM2_Stiffness.add(sinBPDistortion.getCurrentStiffnessSin());
-                                recM2_SBP.add(sinBPDistortion.getLastSinSBP());
-                                recM2_DBP.add(sinBPDistortion.getLastSinDBP());
-                                recM2_Mean.add(sinBPDistortion.getCurrentMean());
-                                recM2_Phi.add(sinBPDistortion.getCurrentPhi());
-                                recM2_SinPhi.add(sinBPDistortion.getCurrentSinPhi());
-                                recM2_CosPhi.add(sinBPDistortion.getCurrentCosPhi());
-                                recM2_FitA.add(sinBPDistortion.getCurrentFitAComponent());
-                                recM2_FitB.add(sinBPDistortion.getCurrentFitBComponent());
-                                recM2_IbiCurrent.add(sinBPDistortion.getCurrentIBI());
-                                recM2_SmoothedIbi.add(sinBPDistortion.getCurrentSmoothedIbiMs());
-                                recM2_UsedSmoothedIbi.add(sinBPDistortion.getCurrentUsedSmoothedIbi());
-                                recM2_A_Used.add(sinBPDistortion.getCurrentUsedRegressionAmplitude());
-                                recM2_HR_Used.add(sinBPDistortion.getCurrentHR());
-                                recM2_V2P_relTTP_Used.add(sinBPDistortion.getCurrentUsedValleyToPeakRelTTP());
-                                recM2_P2V_relTTP_Used.add(sinBPDistortion.getCurrentUsedPeakToValleyRelTTP());
-                                recM2_E_Used.add(sinBPDistortion.getCurrentUsedDistortion());
-                                recM2_Stiffness_Used.add(sinBPDistortion.getCurrentUsedStiffnessSin());
-                                recM2_BeatSampleCount.add(sinBPDistortion.getCurrentBeatWindowSampleCount());
-                                recM2_BeatMin.add(sinBPDistortion.getCurrentBeatMin());
-                                recM2_BeatMax.add(sinBPDistortion.getCurrentBeatMax());
-                                recM2_BeatRange.add(sinBPDistortion.getCurrentBeatRange());
-                                recM2_BeatStd.add(sinBPDistortion.getCurrentBeatStd());
-                                recM2_SystoleRatio.add(sinBPDistortion.getCurrentSystoleRatio());
-                                recM2_DiastoleRatio.add(sinBPDistortion.getCurrentDiastoleRatio());
-                                recM2_SBP_Raw.add(sinBPDistortion.getCurrentRawSbp());
-                                recM2_DBP_Raw.add(sinBPDistortion.getCurrentRawDbp());
-                                recM2_SBP_Base.add(sinBPDistortion.getCurrentBaseSbp());
-                                recM2_DBP_Base.add(sinBPDistortion.getCurrentBaseDbp());
-                                recM2_SBP_Correction.add(sinBPDistortion.getCurrentSbpCorrection());
-                                recM2_DBP_Correction.add(sinBPDistortion.getCurrentDbpCorrection());
-                                recM2_SBP_AttemptFinal.add(sinBPDistortion.getCurrentConstrainedSbp());
-                                recM2_DBP_AttemptFinal.add(sinBPDistortion.getCurrentConstrainedDbp());
-                                recM2_ConstraintApplied.add(sinBPDistortion.getCurrentConstraintApplied());
-                                recM2_ClampApplied.add(sinBPDistortion.getCurrentClampApplied());
-                                recM2_FeatureClampApplied.add(sinBPDistortion.getCurrentFeatureClampApplied());
-                                recM2_OutputValid.add(sinBPDistortion.getCurrentOutputValid());
-                                recM2_FeatureClampReason.add(sinBPDistortion.getCurrentFeatureClampReason());
-                                recM2_RejectReason.add(sinBPDistortion.getCurrentRejectReason());
+                                recorded.recM2_A.add(sinBPDistortion.getCurrentRegressionAmplitude());
+                                recorded.recM2_HR.add(sinBPDistortion.getCurrentHR());
+                                recorded.recM2_V2P_relTTP.add(sinBPDistortion.getCurrentValleyToPeakRelTTP());
+                                recorded.recM2_P2V_relTTP.add(sinBPDistortion.getCurrentPeakToValleyRelTTP());
+                                recorded.recM2_E.add(sinBPDistortion.getCurrentDistortion());
+                                recorded.recM2_Stiffness.add(sinBPDistortion.getCurrentStiffnessSin());
+                                recorded.recM2_SBP.add(sinBPDistortion.getLastSinSBP());
+                                recorded.recM2_DBP.add(sinBPDistortion.getLastSinDBP());
+                                recorded.recM2_Mean.add(sinBPDistortion.getCurrentMean());
+                                recorded.recM2_Phi.add(sinBPDistortion.getCurrentPhi());
+                                recorded.recM2_SinPhi.add(sinBPDistortion.getCurrentSinPhi());
+                                recorded.recM2_CosPhi.add(sinBPDistortion.getCurrentCosPhi());
+                                recorded.recM2_FitA.add(sinBPDistortion.getCurrentFitAComponent());
+                                recorded.recM2_FitB.add(sinBPDistortion.getCurrentFitBComponent());
+                                recorded.recM2_IbiCurrent.add(sinBPDistortion.getCurrentIBI());
+                                recorded.recM2_SmoothedIbi.add(sinBPDistortion.getCurrentSmoothedIbiMs());
+                                recorded.recM2_UsedSmoothedIbi.add(sinBPDistortion.getCurrentUsedSmoothedIbi());
+                                recorded.recM2_A_Used.add(sinBPDistortion.getCurrentUsedRegressionAmplitude());
+                                recorded.recM2_HR_Used.add(sinBPDistortion.getCurrentHR());
+                                recorded.recM2_V2P_relTTP_Used.add(sinBPDistortion.getCurrentUsedValleyToPeakRelTTP());
+                                recorded.recM2_P2V_relTTP_Used.add(sinBPDistortion.getCurrentUsedPeakToValleyRelTTP());
+                                recorded.recM2_E_Used.add(sinBPDistortion.getCurrentUsedDistortion());
+                                recorded.recM2_Stiffness_Used.add(sinBPDistortion.getCurrentUsedStiffnessSin());
+                                recorded.recM2_BeatSampleCount.add(sinBPDistortion.getCurrentBeatWindowSampleCount());
+                                recorded.recM2_BeatMin.add(sinBPDistortion.getCurrentBeatMin());
+                                recorded.recM2_BeatMax.add(sinBPDistortion.getCurrentBeatMax());
+                                recorded.recM2_BeatRange.add(sinBPDistortion.getCurrentBeatRange());
+                                recorded.recM2_BeatStd.add(sinBPDistortion.getCurrentBeatStd());
+                                recorded.recM2_SystoleRatio.add(sinBPDistortion.getCurrentSystoleRatio());
+                                recorded.recM2_DiastoleRatio.add(sinBPDistortion.getCurrentDiastoleRatio());
+                                recorded.recM2_SBP_Raw.add(sinBPDistortion.getCurrentRawSbp());
+                                recorded.recM2_DBP_Raw.add(sinBPDistortion.getCurrentRawDbp());
+                                recorded.recM2_SBP_Base.add(sinBPDistortion.getCurrentBaseSbp());
+                                recorded.recM2_DBP_Base.add(sinBPDistortion.getCurrentBaseDbp());
+                                recorded.recM2_SBP_Correction.add(sinBPDistortion.getCurrentSbpCorrection());
+                                recorded.recM2_DBP_Correction.add(sinBPDistortion.getCurrentDbpCorrection());
+                                recorded.recM2_SBP_AttemptFinal.add(sinBPDistortion.getCurrentConstrainedSbp());
+                                recorded.recM2_DBP_AttemptFinal.add(sinBPDistortion.getCurrentConstrainedDbp());
+                                recorded.recM2_ConstraintApplied.add(sinBPDistortion.getCurrentConstraintApplied());
+                                recorded.recM2_ClampApplied.add(sinBPDistortion.getCurrentClampApplied());
+                                recorded.recM2_FeatureClampApplied.add(sinBPDistortion.getCurrentFeatureClampApplied());
+                                recorded.recM2_OutputValid.add(sinBPDistortion.getCurrentOutputValid());
+                                recorded.recM2_FeatureClampReason.add(sinBPDistortion.getCurrentFeatureClampReason());
+                                recorded.recM2_RejectReason.add(sinBPDistortion.getCurrentRejectReason());
                             } else {
-                                recM2_A.add(0.0);
-                                recM2_HR.add(0.0);
-                                recM2_V2P_relTTP.add(0.0);
-                                recM2_P2V_relTTP.add(0.0);
-                                recM2_E.add(0.0);
-                                recM2_Stiffness.add(0.0);
-                                recM2_SBP.add(0.0);
-                                recM2_DBP.add(0.0);
-                                recM2_Mean.add(0.0);
-                                recM2_Phi.add(0.0);
-                                recM2_SinPhi.add(0.0);
-                                recM2_CosPhi.add(1.0);
-                                recM2_FitA.add(0.0);
-                                recM2_FitB.add(0.0);
-                                recM2_IbiCurrent.add(0.0);
-                                recM2_SmoothedIbi.add(0.0);
-                                recM2_UsedSmoothedIbi.add(0);
-                                recM2_A_Used.add(0.0);
-                                recM2_HR_Used.add(0.0);
-                                recM2_V2P_relTTP_Used.add(0.0);
-                                recM2_P2V_relTTP_Used.add(0.0);
-                                recM2_E_Used.add(0.0);
-                                recM2_Stiffness_Used.add(0.0);
-                                recM2_BeatSampleCount.add(0);
-                                recM2_BeatMin.add(0.0);
-                                recM2_BeatMax.add(0.0);
-                                recM2_BeatRange.add(0.0);
-                                recM2_BeatStd.add(0.0);
-                                recM2_SystoleRatio.add(0.0);
-                                recM2_DiastoleRatio.add(0.0);
-                                recM2_SBP_Raw.add(0.0);
-                                recM2_DBP_Raw.add(0.0);
-                                recM2_SBP_Base.add(0.0);
-                                recM2_DBP_Base.add(0.0);
-                                recM2_SBP_Correction.add(0.0);
-                                recM2_DBP_Correction.add(0.0);
-                                recM2_SBP_AttemptFinal.add(0.0);
-                                recM2_DBP_AttemptFinal.add(0.0);
-                                recM2_ConstraintApplied.add(0);
-                                recM2_ClampApplied.add(0);
-                                recM2_FeatureClampApplied.add(0);
-                                recM2_OutputValid.add(0);
-                                recM2_FeatureClampReason.add("estimator_missing");
-                                recM2_RejectReason.add("estimator_missing");
+                                recorded.recM2_A.add(0.0);
+                                recorded.recM2_HR.add(0.0);
+                                recorded.recM2_V2P_relTTP.add(0.0);
+                                recorded.recM2_P2V_relTTP.add(0.0);
+                                recorded.recM2_E.add(0.0);
+                                recorded.recM2_Stiffness.add(0.0);
+                                recorded.recM2_SBP.add(0.0);
+                                recorded.recM2_DBP.add(0.0);
+                                recorded.recM2_Mean.add(0.0);
+                                recorded.recM2_Phi.add(0.0);
+                                recorded.recM2_SinPhi.add(0.0);
+                                recorded.recM2_CosPhi.add(1.0);
+                                recorded.recM2_FitA.add(0.0);
+                                recorded.recM2_FitB.add(0.0);
+                                recorded.recM2_IbiCurrent.add(0.0);
+                                recorded.recM2_SmoothedIbi.add(0.0);
+                                recorded.recM2_UsedSmoothedIbi.add(0);
+                                recorded.recM2_A_Used.add(0.0);
+                                recorded.recM2_HR_Used.add(0.0);
+                                recorded.recM2_V2P_relTTP_Used.add(0.0);
+                                recorded.recM2_P2V_relTTP_Used.add(0.0);
+                                recorded.recM2_E_Used.add(0.0);
+                                recorded.recM2_Stiffness_Used.add(0.0);
+                                recorded.recM2_BeatSampleCount.add(0);
+                                recorded.recM2_BeatMin.add(0.0);
+                                recorded.recM2_BeatMax.add(0.0);
+                                recorded.recM2_BeatRange.add(0.0);
+                                recorded.recM2_BeatStd.add(0.0);
+                                recorded.recM2_SystoleRatio.add(0.0);
+                                recorded.recM2_DiastoleRatio.add(0.0);
+                                recorded.recM2_SBP_Raw.add(0.0);
+                                recorded.recM2_DBP_Raw.add(0.0);
+                                recorded.recM2_SBP_Base.add(0.0);
+                                recorded.recM2_DBP_Base.add(0.0);
+                                recorded.recM2_SBP_Correction.add(0.0);
+                                recorded.recM2_DBP_Correction.add(0.0);
+                                recorded.recM2_SBP_AttemptFinal.add(0.0);
+                                recorded.recM2_DBP_AttemptFinal.add(0.0);
+                                recorded.recM2_ConstraintApplied.add(0);
+                                recorded.recM2_ClampApplied.add(0);
+                                recorded.recM2_FeatureClampApplied.add(0);
+                                recorded.recM2_OutputValid.add(0);
+                                recorded.recM2_FeatureClampReason.add("estimator_missing");
+                                recorded.recM2_RejectReason.add("estimator_missing");
                             }
                             
                             // Method3 (SinBP_M) 特徴量
                             if (sinBPModel != null) {
-                                recM3_A.add(sinBPModel.getCurrentAmplitude());
-                                recM3_HR.add(sinBPModel.getCurrentHR());
-                                recM3_Mean.add(sinBPModel.getCurrentMean());
-                                recM3_Phi.add(sinBPModel.getCurrentPhase());
-                                recM3_SBP.add(sinBPModel.getLastSinSBP());
-                                recM3_DBP.add(sinBPModel.getLastSinDBP());
-                                recM3_SinPhi.add(sinBPModel.getCurrentSinPhi());
-                                recM3_CosPhi.add(sinBPModel.getCurrentCosPhi());
-                                recM3_FitA.add(sinBPModel.getCurrentFitAComponent());
-                                recM3_FitB.add(sinBPModel.getCurrentFitBComponent());
-                                recM3_FitRMSE.add(sinBPModel.getCurrentFitRMSE());
-                                recM3_IbiCurrent.add(sinBPModel.getCurrentIBI());
-                                recM3_SmoothedIbi.add(sinBPModel.getCurrentSmoothedIbiMs());
-                                recM3_UsedSmoothedIbi.add(sinBPModel.getCurrentUsedSmoothedIbi());
-                                recM3_A_Used.add(sinBPModel.getCurrentUsedAmplitude());
-                                recM3_HR_Used.add(sinBPModel.getCurrentHR());
-                                recM3_Mean_Used.add(sinBPModel.getCurrentUsedMean());
-                                recM3_SinPhi_Used.add(sinBPModel.getCurrentUsedSinPhi());
-                                recM3_CosPhi_Used.add(sinBPModel.getCurrentUsedCosPhi());
-                                recM3_BeatSampleCount.add(sinBPModel.getCurrentBeatSampleCount());
-                                recM3_BeatMin.add(sinBPModel.getCurrentBeatMin());
-                                recM3_BeatMax.add(sinBPModel.getCurrentBeatMax());
-                                recM3_BeatRange.add(sinBPModel.getCurrentBeatRange());
-                                recM3_BeatStd.add(sinBPModel.getCurrentBeatStd());
-                                recM3_SystoleRatio.add(sinBPModel.getCurrentSystoleRatio());
-                                recM3_DiastoleRatio.add(sinBPModel.getCurrentDiastoleRatio());
-                                recM3_SBP_Raw.add(sinBPModel.getCurrentRawSbp());
-                                recM3_DBP_Raw.add(sinBPModel.getCurrentRawDbp());
-                                recM3_SBP_AttemptFinal.add(sinBPModel.getCurrentConstrainedSbp());
-                                recM3_DBP_AttemptFinal.add(sinBPModel.getCurrentConstrainedDbp());
-                                recM3_ConstraintApplied.add(sinBPModel.getCurrentConstraintApplied());
-                                recM3_ClampApplied.add(sinBPModel.getCurrentClampApplied());
-                                recM3_FeatureClampApplied.add(sinBPModel.getCurrentFeatureClampApplied());
-                                recM3_OutputValid.add(sinBPModel.getCurrentOutputValid());
-                                recM3_FeatureClampReason.add(sinBPModel.getCurrentFeatureClampReason());
-                                recM3_RejectReason.add(sinBPModel.getCurrentRejectReason());
+                                recorded.recM3_A.add(sinBPModel.getCurrentAmplitude());
+                                recorded.recM3_HR.add(sinBPModel.getCurrentHR());
+                                recorded.recM3_Mean.add(sinBPModel.getCurrentMean());
+                                recorded.recM3_Phi.add(sinBPModel.getCurrentPhase());
+                                recorded.recM3_SBP.add(sinBPModel.getLastSinSBP());
+                                recorded.recM3_DBP.add(sinBPModel.getLastSinDBP());
+                                recorded.recM3_SinPhi.add(sinBPModel.getCurrentSinPhi());
+                                recorded.recM3_CosPhi.add(sinBPModel.getCurrentCosPhi());
+                                recorded.recM3_FitA.add(sinBPModel.getCurrentFitAComponent());
+                                recorded.recM3_FitB.add(sinBPModel.getCurrentFitBComponent());
+                                recorded.recM3_FitRMSE.add(sinBPModel.getCurrentFitRMSE());
+                                recorded.recM3_IbiCurrent.add(sinBPModel.getCurrentIBI());
+                                recorded.recM3_SmoothedIbi.add(sinBPModel.getCurrentSmoothedIbiMs());
+                                recorded.recM3_UsedSmoothedIbi.add(sinBPModel.getCurrentUsedSmoothedIbi());
+                                recorded.recM3_A_Used.add(sinBPModel.getCurrentUsedAmplitude());
+                                recorded.recM3_HR_Used.add(sinBPModel.getCurrentHR());
+                                recorded.recM3_Mean_Used.add(sinBPModel.getCurrentUsedMean());
+                                recorded.recM3_SinPhi_Used.add(sinBPModel.getCurrentUsedSinPhi());
+                                recorded.recM3_CosPhi_Used.add(sinBPModel.getCurrentUsedCosPhi());
+                                recorded.recM3_BeatSampleCount.add(sinBPModel.getCurrentBeatSampleCount());
+                                recorded.recM3_BeatMin.add(sinBPModel.getCurrentBeatMin());
+                                recorded.recM3_BeatMax.add(sinBPModel.getCurrentBeatMax());
+                                recorded.recM3_BeatRange.add(sinBPModel.getCurrentBeatRange());
+                                recorded.recM3_BeatStd.add(sinBPModel.getCurrentBeatStd());
+                                recorded.recM3_SystoleRatio.add(sinBPModel.getCurrentSystoleRatio());
+                                recorded.recM3_DiastoleRatio.add(sinBPModel.getCurrentDiastoleRatio());
+                                recorded.recM3_SBP_Raw.add(sinBPModel.getCurrentRawSbp());
+                                recorded.recM3_DBP_Raw.add(sinBPModel.getCurrentRawDbp());
+                                recorded.recM3_SBP_AttemptFinal.add(sinBPModel.getCurrentConstrainedSbp());
+                                recorded.recM3_DBP_AttemptFinal.add(sinBPModel.getCurrentConstrainedDbp());
+                                recorded.recM3_ConstraintApplied.add(sinBPModel.getCurrentConstraintApplied());
+                                recorded.recM3_ClampApplied.add(sinBPModel.getCurrentClampApplied());
+                                recorded.recM3_FeatureClampApplied.add(sinBPModel.getCurrentFeatureClampApplied());
+                                recorded.recM3_OutputValid.add(sinBPModel.getCurrentOutputValid());
+                                recorded.recM3_FeatureClampReason.add(sinBPModel.getCurrentFeatureClampReason());
+                                recorded.recM3_RejectReason.add(sinBPModel.getCurrentRejectReason());
                             } else {
-                                recM3_A.add(0.0);
-                                recM3_HR.add(0.0);
-                                recM3_Mean.add(0.0);
-                                recM3_Phi.add(0.0);
-                                recM3_SBP.add(0.0);
-                                recM3_DBP.add(0.0);
-                                recM3_SinPhi.add(0.0);
-                                recM3_CosPhi.add(1.0);
-                                recM3_FitA.add(0.0);
-                                recM3_FitB.add(0.0);
-                                recM3_FitRMSE.add(0.0);
-                                recM3_IbiCurrent.add(0.0);
-                                recM3_SmoothedIbi.add(0.0);
-                                recM3_UsedSmoothedIbi.add(0);
-                                recM3_A_Used.add(0.0);
-                                recM3_HR_Used.add(0.0);
-                                recM3_Mean_Used.add(0.0);
-                                recM3_SinPhi_Used.add(0.0);
-                                recM3_CosPhi_Used.add(1.0);
-                                recM3_BeatSampleCount.add(0);
-                                recM3_BeatMin.add(0.0);
-                                recM3_BeatMax.add(0.0);
-                                recM3_BeatRange.add(0.0);
-                                recM3_BeatStd.add(0.0);
-                                recM3_SystoleRatio.add(0.0);
-                                recM3_DiastoleRatio.add(0.0);
-                                recM3_SBP_Raw.add(0.0);
-                                recM3_DBP_Raw.add(0.0);
-                                recM3_SBP_AttemptFinal.add(0.0);
-                                recM3_DBP_AttemptFinal.add(0.0);
-                                recM3_ConstraintApplied.add(0);
-                                recM3_ClampApplied.add(0);
-                                recM3_FeatureClampApplied.add(0);
-                                recM3_OutputValid.add(0);
-                                recM3_FeatureClampReason.add("estimator_missing");
-                                recM3_RejectReason.add("estimator_missing");
+                                recorded.recM3_A.add(0.0);
+                                recorded.recM3_HR.add(0.0);
+                                recorded.recM3_Mean.add(0.0);
+                                recorded.recM3_Phi.add(0.0);
+                                recorded.recM3_SBP.add(0.0);
+                                recorded.recM3_DBP.add(0.0);
+                                recorded.recM3_SinPhi.add(0.0);
+                                recorded.recM3_CosPhi.add(1.0);
+                                recorded.recM3_FitA.add(0.0);
+                                recorded.recM3_FitB.add(0.0);
+                                recorded.recM3_FitRMSE.add(0.0);
+                                recorded.recM3_IbiCurrent.add(0.0);
+                                recorded.recM3_SmoothedIbi.add(0.0);
+                                recorded.recM3_UsedSmoothedIbi.add(0);
+                                recorded.recM3_A_Used.add(0.0);
+                                recorded.recM3_HR_Used.add(0.0);
+                                recorded.recM3_Mean_Used.add(0.0);
+                                recorded.recM3_SinPhi_Used.add(0.0);
+                                recorded.recM3_CosPhi_Used.add(1.0);
+                                recorded.recM3_BeatSampleCount.add(0);
+                                recorded.recM3_BeatMin.add(0.0);
+                                recorded.recM3_BeatMax.add(0.0);
+                                recorded.recM3_BeatRange.add(0.0);
+                                recorded.recM3_BeatStd.add(0.0);
+                                recorded.recM3_SystoleRatio.add(0.0);
+                                recorded.recM3_DiastoleRatio.add(0.0);
+                                recorded.recM3_SBP_Raw.add(0.0);
+                                recorded.recM3_DBP_Raw.add(0.0);
+                                recorded.recM3_SBP_AttemptFinal.add(0.0);
+                                recorded.recM3_DBP_AttemptFinal.add(0.0);
+                                recorded.recM3_ConstraintApplied.add(0);
+                                recorded.recM3_ClampApplied.add(0);
+                                recorded.recM3_FeatureClampApplied.add(0);
+                                recorded.recM3_OutputValid.add(0);
+                                recorded.recM3_FeatureClampReason.add("estimator_missing");
+                                recorded.recM3_RejectReason.add("estimator_missing");
                             }
 
                             emitRealtimeBeatLog(currentTimestamp, beatCounter);
@@ -1466,8 +1339,8 @@ public class GreenValueAnalyzer implements LifecycleObserver {
                         double smI = lp.getLastSmoothedIbi();
                         double smB = (60_000) / smI;
 
-                        recSmIbi.add(smI);
-                        recSmBpm.add(smB);
+                        recorded.recSmIbi.add(smI);
+                        recorded.recSmBpm.add(smB);
                     } else if (isRecordingActive && !isDetectionValid()) {
                         Log.d("GreenValueAnalyzer-ISO", "CSV recording skipped: ISO=" + currentISO);
                     }
@@ -1481,8 +1354,8 @@ public class GreenValueAnalyzer implements LifecycleObserver {
                             r.getIbi(), r.getHeartRate(),
                             r.getBpmSd(),
                             // ★ UI表示用の平滑化値は、記録中はその時の最新、記録中でなければ直近の計算値を使う
-                            isRecordingActive ? recSmIbi.isEmpty() ? 0 : recSmIbi.get(recSmIbi.size()-1) : currentSmI,
-                            isRecordingActive ? recSmBpm.isEmpty() ? 0 : recSmBpm.get(recSmBpm.size()-1) : currentSmB
+                            isRecordingActive ? recorded.recSmIbi.isEmpty() ? 0 : recorded.recSmIbi.get(recorded.recSmIbi.size()-1) : currentSmI,
+                            isRecordingActive ? recorded.recSmBpm.isEmpty() ? 0 : recorded.recSmBpm.get(recorded.recSmBpm.size()-1) : currentSmB
                     );
                 } else {
                     dispatchOscillometricUiState(oscillometricUiState);
@@ -1497,15 +1370,14 @@ public class GreenValueAnalyzer implements LifecycleObserver {
                 }
             }
         }
-        proxy.close();
     }
 
     private void appendPendingSinWaveRecord(long frameTimestampMs) {
-        recSinWave.add(0.0);
-        recSinAmplitude.add(0.0);
-        recSinMean.add(0.0);
-        recSinIBI.add(0.0);
-        recSinTs.add(frameTimestampMs);
+        recorded.recSinWave.add(0.0);
+        recorded.recSinAmplitude.add(0.0);
+        recorded.recSinMean.add(0.0);
+        recorded.recSinIBI.add(0.0);
+        recorded.recSinTs.add(frameTimestampMs);
     }
 
     private void backfillCompletedSinWaveRecords() {
@@ -1525,9 +1397,9 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         double maxIdeal = Double.NEGATIVE_INFINITY;
         int validCount = 0;
 
-        int size = Math.min(Math.min(recValTs.size(), recValue.size()), recSinWave.size());
+        int size = Math.min(Math.min(recorded.recValTs.size(), recorded.recValue.size()), recorded.recSinWave.size());
         for (int i = 0; i < size; i++) {
-            long timestamp = recValTs.get(i);
+            long timestamp = recorded.recValTs.get(i);
             if (timestamp < startTime || timestamp > endTime) {
                 continue;
             }
@@ -1535,7 +1407,7 @@ public class GreenValueAnalyzer implements LifecycleObserver {
             if (Double.isNaN(idealValue)) {
                 continue;
             }
-            double greenValue = recValue.get(i);
+            double greenValue = recorded.recValue.get(i);
             minGreen = Math.min(minGreen, greenValue);
             maxGreen = Math.max(maxGreen, greenValue);
             minIdeal = Math.min(minIdeal, idealValue);
@@ -1550,7 +1422,7 @@ public class GreenValueAnalyzer implements LifecycleObserver {
 
         boolean canScale = maxGreen > minGreen && maxIdeal > minIdeal;
         for (int i = 0; i < size; i++) {
-            long timestamp = recValTs.get(i);
+            long timestamp = recorded.recValTs.get(i);
             if (timestamp < startTime || timestamp > endTime) {
                 continue;
             }
@@ -1561,11 +1433,11 @@ public class GreenValueAnalyzer implements LifecycleObserver {
             double alignedValue = canScale
                     ? minGreen + (idealValue - minIdeal) * (maxGreen - minGreen) / (maxIdeal - minIdeal)
                     : idealValue;
-            recSinWave.set(i, alignedValue);
-            recSinAmplitude.set(i, sinBPDistortion.getCurrentAmplitude());
-            recSinMean.set(i, sinBPDistortion.getCurrentMean());
-            recSinIBI.set(i, sinBPDistortion.getCurrentIBI());
-            recSinTs.set(i, timestamp);
+            recorded.recSinWave.set(i, alignedValue);
+            recorded.recSinAmplitude.set(i, sinBPDistortion.getCurrentAmplitude());
+            recorded.recSinMean.set(i, sinBPDistortion.getCurrentMean());
+            recorded.recSinIBI.set(i, sinBPDistortion.getCurrentIBI());
+            recorded.recSinTs.set(i, timestamp);
         }
 
         lastRecordedSinCurveEndTime = endTime;
@@ -1823,8 +1695,8 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         }
         forcedPhaseCompletionNotified = true;
         ForcedPhaseCompletionListener listener = forcedPhaseCompletionListener;
-        if (listener != null) {
-            listener.onForcedPhaseTimelineCompleted();
+        if (listener != null && phaseEvents != null) {
+            listener.onForcedPhaseTimelineCompleted(phaseEvents.recordingId());
         }
     }
 
@@ -1961,33 +1833,33 @@ public class GreenValueAnalyzer implements LifecycleObserver {
             YuvMeans yuvMeans,
             TouchFrameSnapshot touchSnapshot,
             OscillometricUiState state) {
-        recValue.add(greenValue);
+        recorded.recValue.add(greenValue);
         // WHY: 脈位相解析では Logic の正規化・平滑化後ではなく、復元したG_mean生値の時計が必要。
-        recGreenRaw.add(rawGreen);
-        recValTs.add(frameTimestampMs);
-        recYMean.add(yuvMeans.yMean);
-        recUMean.add(yuvMeans.uMean);
-        recVMean.add(yuvMeans.vMean);
-        recRMean.add(yuvMeans.rMean);
-        recGMean.add(yuvMeans.gMean);
-        recBMean.add(yuvMeans.bMean);
-        recContactArea.add(touchSnapshot.contactArea);
-        recTouchPressure.add(touchSnapshot.pressure);
-        recTouchCx.add(touchSnapshot.cx);
-        recTouchCy.add(touchSnapshot.cy);
-        recTouchMajor.add(touchSnapshot.major);
-        recTouchMinor.add(touchSnapshot.minor);
-        recTouchValid.add(touchSnapshot.valid ? 1 : 0);
-        recPhase.add(state.phase);
-        recPressTarget.add(state.pressTarget);
-        recElapsedNs.add(currentFrameElapsedNs > 0L
+        recorded.recGreenRaw.add(rawGreen);
+        recorded.recValTs.add(frameTimestampMs);
+        recorded.recYMean.add(yuvMeans.yMean);
+        recorded.recUMean.add(yuvMeans.uMean);
+        recorded.recVMean.add(yuvMeans.vMean);
+        recorded.recRMean.add(yuvMeans.rMean);
+        recorded.recGMean.add(yuvMeans.gMean);
+        recorded.recBMean.add(yuvMeans.bMean);
+        recorded.recContactArea.add(touchSnapshot.contactArea);
+        recorded.recTouchPressure.add(touchSnapshot.pressure);
+        recorded.recTouchCx.add(touchSnapshot.cx);
+        recorded.recTouchCy.add(touchSnapshot.cy);
+        recorded.recTouchMajor.add(touchSnapshot.major);
+        recorded.recTouchMinor.add(touchSnapshot.minor);
+        recorded.recTouchValid.add(touchSnapshot.valid ? 1 : 0);
+        recorded.recPhase.add(state.phase);
+        recorded.recPressTarget.add(state.pressTarget);
+        recorded.recElapsedNs.add(currentFrameElapsedNs > 0L
                 ? currentFrameElapsedNs
                 : SystemClock.elapsedRealtimeNanos());
-        recCallbackElapsedNs.add(currentFrameCallbackElapsedNs > 0L
+        recorded.recCallbackElapsedNs.add(currentFrameCallbackElapsedNs > 0L
                 ? currentFrameCallbackElapsedNs
                 : SystemClock.elapsedRealtimeNanos());
-        recVibState.add(vibrationBurstController.getVibState());
-        recBurstId.add(vibrationBurstController.getBurstId());
+        recorded.recVibState.add(vibrationBurstController.getVibState());
+        recorded.recBurstId.add(vibrationBurstController.getBurstId());
 
         // SinWave は後段で拍区間に合わせて埋め戻すため、フレーム時点ではプレースホルダを積む。
         appendPendingSinWaveRecord(frameTimestampMs);
@@ -1995,13 +1867,13 @@ public class GreenValueAnalyzer implements LifecycleObserver {
     }
 
     private void appendBeatContextMetrics() {
-        int rangeEnd = recValue.size();
-        recBeatMedianContactArea.add(computeMedian(recContactArea, lastBeatFrameIndex, rangeEnd));
-        recBeatMedianTouchPressure.add(computeMedian(recTouchPressure, lastBeatFrameIndex, rangeEnd));
-        recBeatMedianYMean.add(computeMedian(recYMean, lastBeatFrameIndex, rangeEnd));
-        recBeatMedianUMean.add(computeMedian(recUMean, lastBeatFrameIndex, rangeEnd));
-        recBeatMedianVMean.add(computeMedian(recVMean, lastBeatFrameIndex, rangeEnd));
-        recBeatPhase.add(computeLatestPhase(lastBeatFrameIndex, rangeEnd));
+        int rangeEnd = recorded.recValue.size();
+        recorded.recBeatMedianContactArea.add(computeMedian(recorded.recContactArea, lastBeatFrameIndex, rangeEnd));
+        recorded.recBeatMedianTouchPressure.add(computeMedian(recorded.recTouchPressure, lastBeatFrameIndex, rangeEnd));
+        recorded.recBeatMedianYMean.add(computeMedian(recorded.recYMean, lastBeatFrameIndex, rangeEnd));
+        recorded.recBeatMedianUMean.add(computeMedian(recorded.recUMean, lastBeatFrameIndex, rangeEnd));
+        recorded.recBeatMedianVMean.add(computeMedian(recorded.recVMean, lastBeatFrameIndex, rangeEnd));
+        recorded.recBeatPhase.add(computeLatestPhase(lastBeatFrameIndex, rangeEnd));
         lastBeatFrameIndex = rangeEnd;
     }
 
@@ -2033,64 +1905,15 @@ public class GreenValueAnalyzer implements LifecycleObserver {
     }
 
     private int computeLatestPhase(int startInclusive, int endExclusive) {
-        if (recPhase.isEmpty()) {
+        if (recorded.recPhase.isEmpty()) {
             return currentPhase;
         }
-        int safeEnd = Math.min(recPhase.size(), endExclusive);
+        int safeEnd = Math.min(recorded.recPhase.size(), endExclusive);
         if (safeEnd <= 0) {
             return currentPhase;
         }
         int index = Math.max(0, safeEnd - 1);
-        return recPhase.get(index);
-    }
-
-    private double computeVibDutyForBeat(int beatIndex) {
-        if (beatIndex < 0 || beatIndex >= recTrainingTs.size() || recValTs.isEmpty() || recVibState.isEmpty()) {
-            return 0.0;
-        }
-        long beatEndMs = recTrainingTs.get(beatIndex);
-        long beatStartMs = beatIndex > 0 ? recTrainingTs.get(beatIndex - 1) : Long.MIN_VALUE;
-        int total = 0;
-        int on = 0;
-        int maxSize = Math.min(recValTs.size(), recVibState.size());
-        for (int i = 0; i < maxSize; i++) {
-            long tMs = recValTs.get(i);
-            if (tMs > beatStartMs && tMs <= beatEndMs) {
-                total++;
-                if (recVibState.get(i) == VibrationBurstController.STATE_ON) {
-                    on++;
-                }
-            }
-        }
-        return total > 0 ? on / (double) total : 0.0;
-    }
-
-    private double computeImuAccelRmsOnMedianForBeat(int beatIndex) {
-        if (beatIndex < 0 || beatIndex >= recTrainingTs.size()) {
-            return 0.0;
-        }
-        long beatEndMs = recTrainingTs.get(beatIndex);
-        long beatStartMs = beatIndex > 0 ? recTrainingTs.get(beatIndex - 1) : beatEndMs - 1500L;
-        long startElapsedNs = findClosestElapsedNsForWallTime(beatStartMs);
-        long endElapsedNs = findClosestElapsedNsForWallTime(beatEndMs);
-        return imuRecorder.computeAccelRmsOnMedian(startElapsedNs, endElapsedNs);
-    }
-
-    private long findClosestElapsedNsForWallTime(long wallTimeMs) {
-        int maxSize = Math.min(recValTs.size(), recElapsedNs.size());
-        if (maxSize <= 0) {
-            return 0L;
-        }
-        long bestDiff = Long.MAX_VALUE;
-        long bestElapsedNs = recElapsedNs.get(0);
-        for (int i = 0; i < maxSize; i++) {
-            long diff = Math.abs(recValTs.get(i) - wallTimeMs);
-            if (diff < bestDiff) {
-                bestDiff = diff;
-                bestElapsedNs = recElapsedNs.get(i);
-            }
-        }
-        return bestElapsedNs;
+        return recorded.recPhase.get(index);
     }
 
     private void dispatchOscillometricUiState(OscillometricUiState state) {
@@ -2121,6 +1944,9 @@ public class GreenValueAnalyzer implements LifecycleObserver {
                           double hr, double sd,
                           double smI, double smB) {
         ui.post(() -> {
+            if (chart == null) {
+                return;
+            }
             // テキストの更新
             tvValue.setText(String.format("Value : %.2f", v));
             tvIbi.setText(  String.format("IBI : %.2f", ibi));
@@ -2488,33 +2314,39 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         resetOscillometricState();
     }
 
-    public void startRecording() {
-        startRecording(null, null);
-    }
-
-    synchronized void startRecording(TaskSelection task, Integer ackVersionCode) {
-        clearRecordedData(); // 新しい記録を開始する前に、以前のデータをクリア
-        recordingStartTime = System.currentTimeMillis(); // 記録開始時点を記録
+    synchronized boolean startRecording(TaskSelection task, Integer ackVersionCode,
+                                        String launchId, long receivedAtMs) {
+        recordingStartTime = System.currentTimeMillis();
+        clearRecordedData();
         beatCounter = 0;
         resetOscillometricState();
         forcedPhaseCompletionNotified = false;
         imuRecorder.start();
-        if (task != null) {
-            phaseEvents = new PhaseEventLogger(sessionId, SystemClock.elapsedRealtime(),
-                    message -> Log.i(REALTIME_LOG_TAG, message));
-            if (ackVersionCode != null) {
-                phaseEvents.launchAccepted(recordingStartTime, task, ackVersionCode);
-            }
+        PhaseEventLogger recording = new PhaseEventLogger(sessionId, SystemClock.elapsedRealtime(),
+                forcedPhaseTimelineEnabled && !forcedPhaseAutoStop,
+                message -> Log.i(REALTIME_LOG_TAG, message));
+        if (ackVersionCode != null
+                && AutomationSession.ackWindowExpired(receivedAtMs, SystemClock.elapsedRealtime())) {
+            imuRecorder.stop();
+            return false;
+        }
+
+        phaseEvents = recording;
+        isRecordingActive = true;
+        if (ackVersionCode != null) {
+            phaseEvents.launchAccepted(recordingStartTime, task, ackVersionCode, launchId);
         }
         setCurrentPhase(PHASE_PLACEMENT, recordingStartTime);
-        isRecordingActive = true;
+        phaseSnapshotTask = phaseSnapshotExecutor.scheduleAtFixedRate(
+                () -> recording.snapshot(System.currentTimeMillis(), SystemClock.elapsedRealtime()),
+                PhaseEventLogger.SNAPSHOT_INTERVAL_MS, PhaseEventLogger.SNAPSHOT_INTERVAL_MS,
+                TimeUnit.MILLISECONDS);
+        return true;
+    }
+
+    String recordingId() {
         PhaseEventLogger recording = phaseEvents;
-        if (recording != null) {
-            phaseSnapshotTask = phaseSnapshotExecutor.scheduleAtFixedRate(
-                    () -> recording.snapshot(System.currentTimeMillis(), SystemClock.elapsedRealtime()),
-                    PhaseEventLogger.SNAPSHOT_INTERVAL_MS, PhaseEventLogger.SNAPSHOT_INTERVAL_MS,
-                    TimeUnit.MILLISECONDS);
-        }
+        return recording == null ? null : recording.recordingId();
     }
 
     public synchronized void stopRecording() {
@@ -2522,11 +2354,6 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         stopPhaseLogging();
         finalizeCurrentPhase(System.currentTimeMillis());
         imuRecorder.stop();
-    }
-
-    boolean isProtocolComplete() {
-        PhaseEventLogger recording = phaseEvents;
-        return recording != null && recording.isComplete();
     }
 
     private void stopPhaseLogging() {
@@ -2540,13 +2367,16 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         }
     }
 
-    synchronized void closePhaseLogging() {
-        stopPhaseLogging();
+    void close() {
+        closed = true;
+        stop();
+        stopRecording();
         phaseSnapshotExecutor.shutdown();
+        persistenceExecutor.shutdown();
     }
 
-    public boolean hasRecordedTrainingData() {
-        return !recTrainingTs.isEmpty();
+    synchronized boolean hasRecordedTrainingData() {
+        return !recorded.recTrainingTs.isEmpty();
     }
 
     private void autosaveTrainingDataSnapshotIfNeeded() {
@@ -2559,192 +2389,74 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         if (beatCounter <= 0 || beatCounter % TRAINING_AUTOSAVE_EVERY_BEATS != 0) {
             return;
         }
-        final String autosaveName = outputBaseName;
-        final int autosaveBeat = beatCounter;
-        synchronized (autosaveStateLock) {
-            if (trainingAutosaveInFlight) {
-                Log.d("GreenValueAnalyzer", "Training data autosave skipped because a previous autosave is still running");
-                return;
-            }
-            trainingAutosaveInFlight = true;
+        if (trainingAutosaveInFlight) {
+            Log.d("GreenValueAnalyzer", "Training data autosave skipped because a previous autosave is still running");
+            return;
         }
-        autosaveExecutor.execute(() -> {
+        String name = outputBaseName;
+        String capturedSessionId = sessionId;
+        int capturedBeat = beatCounter;
+        RecordingData snapshot = recorded.copyTrainingData();
+        RecordingData.ExportState state = snapshotExportState();
+        trainingAutosaveInFlight = true;
+        persistenceExecutor.execute(() -> {
             try {
-                if (!isRecordingActive && autosaveBeat < beatCounter) {
-                    Log.i("GreenValueAnalyzer", "Training data autosave cancelled after recording stopped");
-                    return;
-                }
-                saveTrainingDataToCsvInternal(autosaveName, false, false);
-                Log.i("GreenValueAnalyzer", "Training data autosaved at beat=" + autosaveBeat + " sessionId=" + sessionId);
+                snapshot.saveTrainingDataToCsv(name, false, false, state);
+                Log.i("GreenValueAnalyzer", "Training data autosaved at beat=" + capturedBeat
+                        + " sessionId=" + capturedSessionId);
             } catch (Exception e) {
                 Log.e("GreenValueAnalyzer", "Training data autosave failed", e);
             } finally {
-                synchronized (autosaveStateLock) {
-                    trainingAutosaveInFlight = false;
-                }
+                trainingAutosaveInFlight = false;
             }
         });
     }
 
-    public void clearRecordedData() {
-        recValue.clear();
-        recGreenRaw.clear();
-        recIbi.clear();
-        recSd.clear();
-        recSmIbi.clear();
-        recSmBpm.clear();
-        recValTs.clear();
-        recIbiTs.clear();
-        recYMean.clear();
-        recUMean.clear();
-        recVMean.clear();
-        recRMean.clear();
-        recGMean.clear();
-        recBMean.clear();
-        recContactArea.clear();
-        recTouchPressure.clear();
-        recTouchCx.clear();
-        recTouchCy.clear();
-        recTouchMajor.clear();
-        recTouchMinor.clear();
-        recTouchValid.clear();
-        recPhase.clear();
-        recPressTarget.clear();
-        recElapsedNs.clear();
-        recCallbackElapsedNs.clear();
-        recVibState.clear();
-        recBurstId.clear();
+    synchronized void persistRecording(String name, boolean isMode1, TaskSelection task,
+                                       Runnable complete, Runnable finished) {
+        // Stop drained the last frame. A new start or reset replaces the buffers.
+        RecordingData stopped = recorded;
+        RecordingData.ExportState state = snapshotExportState();
+        RecordingPersistence.Metadata metadata;
+        try {
+            String json = buildSessionMetadata(name, task);
+            metadata = () -> json;
+        } catch (JSONException e) {
+            metadata = () -> { throw new IOException("Could not build session metadata", e); };
+        }
+        RecordingPersistence.Metadata stoppedMetadata = metadata;
+        String stoppedSessionId = sessionId;
+        // Use the same writer for autosaves and final exports. A pending autosave must
+        // never overwrite a final export, even when a legacy START reuses the basename.
+        persistenceExecutor.execute(() -> {
+            try {
+                stopped.saveSession(name, isMode1, state, stoppedMetadata, complete);
+            } catch (Exception e) {
+                Log.e("RealtimeAutomation", "Session persistence failed sessionId=" + stoppedSessionId, e);
+            } finally {
+                ui.post(finished);
+            }
+        });
+    }
+
+    private RecordingData.ExportState snapshotExportState() {
+        return new RecordingData.ExportState(currentPhase, imuRecorder.snapshotSamples(), currentISO,
+                currentExposureTime, currentWhiteBalanceMode, currentFocusDistance,
+                currentFNumber, currentAperture, currentSensorSensitivity, currentColorTemperature);
+    }
+
+    private RecordingData newRecordingData() {
+        return new RecordingData(ctx,
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                message -> ui.post(() -> Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show()),
+                sessionId, subjectId, sessionNumber, activeMode, appVersion,
+                coefficientVersion, recordingStartTime);
+    }
+
+    private void clearRecordedData() {
+        recorded = newRecordingData();
         imuRecorder.clear();
-        
-        // Sin波データのクリア
-        recSinWave.clear();
-        recSinAmplitude.clear();
-        recSinMean.clear();
-        recSinIBI.clear();
-        recSinTs.clear();
         lastRecordedSinCurveEndTime = 0;
-        
-        // 学習用データのクリア
-        recTrainingTs.clear();
-        recM1_A.clear();
-        recM1_HR.clear();
-        recM1_V2P_relTTP.clear();
-        recM1_P2V_relTTP.clear();
-        recM1_SBP.clear();
-        recM1_DBP.clear();
-        recM1_IbiInput.clear();
-        recM1_SmoothedIbi.clear();
-        recM1_UsedSmoothedIbi.clear();
-        recM1_A_Used.clear();
-        recM1_HR_Used.clear();
-        recM1_V2P_relTTP_Used.clear();
-        recM1_P2V_relTTP_Used.clear();
-        recM1_SBP_Raw.clear();
-        recM1_DBP_Raw.clear();
-        recM1_ClampApplied.clear();
-        recM1_FeatureClampApplied.clear();
-        recM1_OutputValid.clear();
-        recM1_FeatureClampReason.clear();
-        recM1_RejectReason.clear();
-        recM2_A.clear();
-        recM2_HR.clear();
-        recM2_V2P_relTTP.clear();
-        recM2_P2V_relTTP.clear();
-        recM2_E.clear();
-        recM2_Stiffness.clear();
-        recM2_SBP.clear();
-        recM2_DBP.clear();
-        recM2_Mean.clear();
-        recM2_Phi.clear();
-        recM2_SinPhi.clear();
-        recM2_CosPhi.clear();
-        recM2_FitA.clear();
-        recM2_FitB.clear();
-        recM2_IbiCurrent.clear();
-        recM2_SmoothedIbi.clear();
-        recM2_UsedSmoothedIbi.clear();
-        recM2_A_Used.clear();
-        recM2_HR_Used.clear();
-        recM2_V2P_relTTP_Used.clear();
-        recM2_P2V_relTTP_Used.clear();
-        recM2_E_Used.clear();
-        recM2_Stiffness_Used.clear();
-        recM2_BeatSampleCount.clear();
-        recM2_BeatMin.clear();
-        recM2_BeatMax.clear();
-        recM2_BeatRange.clear();
-        recM2_BeatStd.clear();
-        recM2_SystoleRatio.clear();
-        recM2_DiastoleRatio.clear();
-        recM2_SBP_Raw.clear();
-        recM2_DBP_Raw.clear();
-        recM2_SBP_Base.clear();
-        recM2_DBP_Base.clear();
-        recM2_SBP_Correction.clear();
-        recM2_DBP_Correction.clear();
-        recM2_SBP_AttemptFinal.clear();
-        recM2_DBP_AttemptFinal.clear();
-        recM2_ConstraintApplied.clear();
-        recM2_ClampApplied.clear();
-        recM2_FeatureClampApplied.clear();
-        recM2_OutputValid.clear();
-        recM2_FeatureClampReason.clear();
-        recM2_RejectReason.clear();
-        recM3_A.clear();
-        recM3_HR.clear();
-        recM3_Mean.clear();
-        recM3_Phi.clear();
-        recM3_SBP.clear();
-        recM3_DBP.clear();
-        recM3_SinPhi.clear();
-        recM3_CosPhi.clear();
-        recM3_FitA.clear();
-        recM3_FitB.clear();
-        recM3_FitRMSE.clear();
-        recM3_IbiCurrent.clear();
-        recM3_SmoothedIbi.clear();
-        recM3_UsedSmoothedIbi.clear();
-        recM3_A_Used.clear();
-        recM3_HR_Used.clear();
-        recM3_Mean_Used.clear();
-        recM3_SinPhi_Used.clear();
-        recM3_CosPhi_Used.clear();
-        recM3_BeatSampleCount.clear();
-        recM3_BeatMin.clear();
-        recM3_BeatMax.clear();
-        recM3_BeatRange.clear();
-        recM3_BeatStd.clear();
-        recM3_SystoleRatio.clear();
-        recM3_DiastoleRatio.clear();
-        recM3_SBP_Raw.clear();
-        recM3_DBP_Raw.clear();
-        recM3_SBP_AttemptFinal.clear();
-        recM3_DBP_AttemptFinal.clear();
-        recM3_ConstraintApplied.clear();
-        recM3_ClampApplied.clear();
-        recM3_FeatureClampApplied.clear();
-        recM3_OutputValid.clear();
-        recM3_FeatureClampReason.clear();
-        recM3_RejectReason.clear();
-        recBeatIndex.clear();
-        recModeIndex.clear();
-        recIso.clear();
-        recExposureTime.clear();
-        recWhiteBalanceMode.clear();
-        recFocusDistance.clear();
-        recFNumber.clear();
-        recAperture.clear();
-        recSensorSensitivity.clear();
-        recColorTemperature.clear();
-        recFps.clear();
-        recIsValidBeat.clear();
-        recArtifactFlag.clear();
-        recBeatMedianContactArea.clear();
-        recBeatMedianTouchPressure.clear();
-        recBeatMedianYMean.clear();
-        recBeatMedianUMean.clear();
-        recBeatMedianVMean.clear();
-        recBeatPhase.clear();
         lastBeatFrameIndex = 0;
         resetOscillometricState();
     }
@@ -2886,14 +2598,14 @@ public class GreenValueAnalyzer implements LifecycleObserver {
     }
 
     // ===== CSV保存 =====
-    public void saveIbiToCsv(String name) {
+    public synchronized void saveIbiToCsv(String name) {
 
         SimpleDateFormat sdf = new SimpleDateFormat("HH:mm:ss.SSS", Locale.getDefault());
         File downloadFolder = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
         File csvFile = new File(downloadFolder, name + "_IBI_data.csv");
 
-        // recIbi が空の場合はトースト表示して終了
-        if (recIbi.isEmpty()) {
+        // recorded.recIbi が空の場合はトースト表示して終了
+        if (recorded.recIbi.isEmpty()) {
             ui.post(() ->
                     Toast.makeText(ctx, "記録された心拍間隔データがありません", Toast.LENGTH_SHORT).show()
             );
@@ -2906,8 +2618,8 @@ public class GreenValueAnalyzer implements LifecycleObserver {
 
             // 記録データを CSV に書き出し
             double prevIbi = Double.NaN;
-            for (int i = 0; i < recIbi.size(); i++) {
-                double ibi = recIbi.get(i);
+            for (int i = 0; i < recorded.recIbi.size(); i++) {
+                double ibi = recorded.recIbi.get(i);
                 // IBI が更新されていない場合は行を追加しない (このロジックは維持)
                 if (!Double.isNaN(prevIbi) && Double.compare(ibi, prevIbi) == 0) {
                     // ただし、タイムスタンプが異なる場合は別のイベントとして記録するべきかもしれない。
@@ -2917,12 +2629,12 @@ public class GreenValueAnalyzer implements LifecycleObserver {
                 }
                 prevIbi = ibi;
 
-                String ts = sdf.format(new Date(recIbiTs.get(i))); // recIbiTs を使う
+                String ts = sdf.format(new Date(recorded.recIbiTs.get(i))); // recorded.recIbiTs を使う
                 writer
-                        .append(String.format(Locale.getDefault(), "%.2f", recIbi.get(i))).append(", ")
-                        .append(String.format(Locale.getDefault(), "%.2f", recSd.get(i))).append(", ")
-                        .append(String.format(Locale.getDefault(), "%.2f", recSmIbi.get(i))).append(", ")
-                        .append(String.format(Locale.getDefault(), "%.2f", recSmBpm.get(i))).append(", ")
+                        .append(String.format(Locale.getDefault(), "%.2f", recorded.recIbi.get(i))).append(", ")
+                        .append(String.format(Locale.getDefault(), "%.2f", recorded.recSd.get(i))).append(", ")
+                        .append(String.format(Locale.getDefault(), "%.2f", recorded.recSmIbi.get(i))).append(", ")
+                        .append(String.format(Locale.getDefault(), "%.2f", recorded.recSmBpm.get(i))).append(", ")
                         .append(String.format(Locale.getDefault(), "%.2f", bpEstimator.getLastSbp())).append(", ")
                         .append(String.format(Locale.getDefault(), "%.2f", bpEstimator.getLastDbp())).append(", ")
                         .append(String.format(Locale.getDefault(), "%.2f", bpEstimator.getLastSbpAvg())).append(", ")
@@ -2946,9 +2658,9 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         }
     }
 
-    public void saveGreenValuesToCsv(String name) {
+    public synchronized void saveGreenValuesToCsv(String name) {
         // こちらも recValue が空の場合の処理を追加した方が親切
-        if (recValue.isEmpty()) {
+        if (recorded.recValue.isEmpty()) {
             ui.post(() ->
                     Toast.makeText(ctx, "記録された画像信号データがありません", Toast.LENGTH_SHORT).show()
             );
@@ -2969,18 +2681,18 @@ public class GreenValueAnalyzer implements LifecycleObserver {
             writer.append("Green, SinWave, SinAmplitude, SinMean, SinIBI, Timestamp\n");
 
             // 記録データを CSV に書き出し
-            for (int i = 0; i < recValue.size(); i++) {
-                String ts = sdf.format(new Date(recValTs.get(i)));
+            for (int i = 0; i < recorded.recValue.size(); i++) {
+                String ts = sdf.format(new Date(recorded.recValTs.get(i)));
                 writer
-                        .append(String.format(Locale.getDefault(), "%.2f", recValue.get(i))).append(", ")
+                        .append(String.format(Locale.getDefault(), "%.2f", recorded.recValue.get(i))).append(", ")
                         .append(String.format(Locale.getDefault(), "%.2f", 
-                                i < recSinWave.size() ? recSinWave.get(i) : 0.0)).append(", ")
+                                i < recorded.recSinWave.size() ? recorded.recSinWave.get(i) : 0.0)).append(", ")
                         .append(String.format(Locale.getDefault(), "%.2f", 
-                                i < recSinAmplitude.size() ? recSinAmplitude.get(i) : 0.0)).append(", ")
+                                i < recorded.recSinAmplitude.size() ? recorded.recSinAmplitude.get(i) : 0.0)).append(", ")
                         .append(String.format(Locale.getDefault(), "%.2f", 
-                                i < recSinMean.size() ? recSinMean.get(i) : 0.0)).append(", ")
+                                i < recorded.recSinMean.size() ? recorded.recSinMean.get(i) : 0.0)).append(", ")
                         .append(String.format(Locale.getDefault(), "%.2f", 
-                                i < recSinIBI.size() ? recSinIBI.get(i) : 0.0)).append(", ")
+                                i < recorded.recSinIBI.size() ? recorded.recSinIBI.get(i) : 0.0)).append(", ")
                         .append(ts)
                         .append("\n");
             }
@@ -3024,1603 +2736,226 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         }
     }
 
-    public double getLatestSmoothedBpm() {
-        if (recSmBpm.isEmpty()) {
-            return 0.0;
-        }
-        return recSmBpm.get(recSmBpm.size() - 1);
+    public synchronized double getLatestSmoothedBpm() {
+        List<Double> smoothed = recorded.recSmBpm;
+        int size = smoothed.size();
+        return size == 0 ? 0.0 : smoothed.get(size - 1);
     }
 
-    // ===== PCへの保存パス検出 =====
-    private File getPCSaveDirectory(String baseName) {
-        // USB接続時にアクセス可能なパスを検出
-        // macOSの場合、Android File Transfer経由でアクセス可能なパスを試す
-        String[] possiblePaths = {
-            "/storage/emulated/0/Android/data/com.nakazawa.realtimeibibp/files/PC_Sync",
-            "/storage/emulated/0/Download/PC_Sync",
-            "/mnt/usb",
-            "/storage/usb",
-            "/mnt/media_rw"
-        };
-        
-        for (String path : possiblePaths) {
-            File dir = new File(path);
-            if (dir.exists() && dir.canWrite()) {
-                File targetDir = new File(dir, "Analysis/Data/Smartphone/" + baseName);
-                if (targetDir.mkdirs() || targetDir.exists()) {
-                    return targetDir;
-                }
-            }
-        }
-        
-        // フォールバック: 外部ストレージのDownloadフォルダ内にPC_Syncフォルダを作成
-        File downloadFolder = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-        File pcSyncFolder = new File(downloadFolder, "PC_Sync/Analysis/Data/Smartphone/" + baseName);
-        if (pcSyncFolder.mkdirs() || pcSyncFolder.exists()) {
-            return pcSyncFolder;
-        }
-        
-        return null; // PCへの保存ができない場合
-    }
-    
-    // ===== ファイルをPCにも保存 =====
-    private void saveToPCIfConnected(String baseName, String fileName, String csvContent, boolean isMode1) {
-        if (!isMode1) return; // mode-1の時のみ
-        
-        File pcDir = getPCSaveDirectory(baseName);
-        if (pcDir != null) {
-            try {
-                File pcFile = new File(pcDir, fileName);
-                try (FileWriter writer = new FileWriter(pcFile)) {
-                    writer.write(csvContent);
-                }
-                Log.d("GreenValueAnalyzer", "PCに保存成功: " + pcFile.getAbsolutePath());
-            } catch (IOException e) {
-                Log.e("GreenValueAnalyzer", "PCへの保存失敗", e);
-            }
-        }
+    public synchronized void saveRawDataToCsv(String name, boolean isMode1) {
+        recorded.saveRawDataToCsv(name, isMode1);
     }
 
-    // ===== 元データCSV保存 =====
-    public void saveRawDataToCsv(String name) {
-        saveRawDataToCsv(name, false);
-    }
-    
-    public void saveRawDataToCsv(String name, boolean isMode1) {
-        File downloadFolder = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-        File csvFile = new File(downloadFolder, name + "_元データ.csv");
-
-        if (recValue.isEmpty() && recIbi.isEmpty()) {
-            ui.post(() ->
-                    Toast.makeText(ctx, "記録された元データがありません", Toast.LENGTH_SHORT).show()
-            );
-            return;
-        }
-
-        StringBuilder csvContent = new StringBuilder();
-        csvContent.append("経過時間_秒, Green, IBI, Smoothed_IBI, bpmSD, Smoothed_BPM\n");
-
-        // IBIデータとGreenデータをマージして保存
-        // IBIデータを基準に、対応するGreen値を探す
-        for (int i = 0; i < recIbi.size(); i++) {
-            // 開始時点からの経過時間（秒）を計算
-            double elapsedSeconds = (recordingStartTime > 0) ? 
-                (recIbiTs.get(i) - recordingStartTime) / 1000.0 : 0.0;
-            
-            // 対応するGreen値を探す（タイムスタンプが最も近いもの）
-            double greenValue = 0.0;
-            if (!recValue.isEmpty() && !recValTs.isEmpty()) {
-                long ibiTime = recIbiTs.get(i);
-                long minDiff = Long.MAX_VALUE;
-                int closestIdx = 0;
-                for (int j = 0; j < recValTs.size(); j++) {
-                    long diff = Math.abs(recValTs.get(j) - ibiTime);
-                    if (diff < minDiff) {
-                        minDiff = diff;
-                        closestIdx = j;
-                    }
-                }
-                if (minDiff < 1000) { // 1秒以内
-                    greenValue = recValue.get(closestIdx);
-                }
-            }
-            
-            csvContent.append(String.format(Locale.getDefault(), "%.3f", elapsedSeconds)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", greenValue)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", recIbi.get(i))).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recSmIbi.size() ? recSmIbi.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recSd.size() ? recSd.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recSmBpm.size() ? recSmBpm.get(i) : 0.0))
-                    .append("\n");
-        }
-
-        try (FileWriter writer = new FileWriter(csvFile)) {
-            writer.write(csvContent.toString());
-            ui.post(() ->
-                    Toast.makeText(ctx, "元データ 保存完了", Toast.LENGTH_SHORT).show()
-            );
-        } catch (IOException e) {
-            e.printStackTrace();
-            ui.post(() ->
-                    Toast.makeText(ctx, "元データ 保存失敗", Toast.LENGTH_SHORT).show()
-            );
-        }
-        
-        // PCにも保存（mode-1の場合）
-        String baseName = name; // ファイル名から共通部分を抽出（拡張子とサフィックスを除く）
-        saveToPCIfConnected(baseName, name + "_元データ.csv", csvContent.toString(), isMode1);
+    public synchronized void saveRTBPToCsv(String name, boolean isMode1) {
+        recorded.saveRTBPToCsv(name, isMode1);
     }
 
-    // ===== Wave Data CSV保存 =====
-    public void saveWaveDataToCsv(String name) {
-        saveWaveDataToCsv(name, false);
-    }
-    
-    public void saveWaveDataToCsv(String name, boolean isMode1) {
-        File downloadFolder = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-        File csvFile = new File(downloadFolder, name + "_Wave_Data.csv");
-
-        StringBuilder csvContent = new StringBuilder();
-        csvContent.append("経過時間_秒, Green, SinWave, Y_mean, U_mean, V_mean, R_mean, G_mean, B_mean, contact_area, touch_pressure, touch_cx, touch_cy, touch_major, touch_minor, touch_valid, phase, press_target, t_elapsed_ns, t_callback_elapsed_ns, vib_state, burst_id, green_raw\n");
-
-        // Green値とSinWave値を時間でマッチング
-        for (int i = 0; i < recValue.size(); i++) {
-            // 開始時点からの経過時間（秒）を計算
-            double elapsedSeconds = (recordingStartTime > 0) ? 
-                (recValTs.get(i) - recordingStartTime) / 1000.0 : 0.0;
-            
-            double greenValue = recValue.get(i);
-            
-            // 記録時点で保存したSinWave値をそのまま利用（UIで表示される理想波形と一致）
-            double sinWaveValue = 0.0;
-            if (i < recSinWave.size() && !Double.isNaN(recSinWave.get(i))) {
-                sinWaveValue = recSinWave.get(i);
-            }
-            
-            csvContent.append(String.format(Locale.getDefault(), "%.3f", elapsedSeconds)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", greenValue)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", sinWaveValue)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recYMean.size() ? recYMean.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recUMean.size() ? recUMean.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recVMean.size() ? recVMean.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recRMean.size() ? recRMean.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recGMean.size() ? recGMean.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recBMean.size() ? recBMean.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recContactArea.size() ? recContactArea.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recTouchPressure.size() ? recTouchPressure.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recTouchCx.size() ? recTouchCx.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recTouchCy.size() ? recTouchCy.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recTouchMajor.size() ? recTouchMajor.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recTouchMinor.size() ? recTouchMinor.get(i) : 0.0)).append(", ")
-                    .append(i < recTouchValid.size() ? recTouchValid.get(i) : 0).append(", ")
-                    .append(i < recPhase.size() ? recPhase.get(i) : PHASE_PLACEMENT).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recPressTarget.size() ? recPressTarget.get(i) : 0.0)).append(", ")
-                    .append(i < recElapsedNs.size() ? recElapsedNs.get(i) : 0L).append(", ")
-                    .append(i < recCallbackElapsedNs.size() ? recCallbackElapsedNs.get(i) : 0L).append(", ")
-                    .append(i < recVibState.size() ? recVibState.get(i) : VibrationBurstController.STATE_OFF).append(", ")
-                    .append(i < recBurstId.size() ? recBurstId.get(i) : 0).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recGreenRaw.size() ? recGreenRaw.get(i) : 0.0))
-                    .append("\n");
-        }
-
-        try (FileWriter writer = new FileWriter(csvFile)) {
-            writer.write(csvContent.toString());
-            ui.post(() ->
-                    Toast.makeText(ctx, "Waveデータ 保存完了", Toast.LENGTH_SHORT).show()
-            );
-        } catch (IOException e) {
-            e.printStackTrace();
-            ui.post(() ->
-                    Toast.makeText(ctx, "Waveデータ 保存失敗", Toast.LENGTH_SHORT).show()
-            );
-        }
-        
-        // PCにも保存（mode-1の場合）
-        saveToPCIfConnected(name, name + "_Wave_Data.csv", csvContent.toString(), isMode1);
+    public synchronized void saveSinBPMToCsv(String name, boolean isMode1) {
+        recorded.saveSinBPMToCsv(name, isMode1);
     }
 
-    // ===== IMU Data CSV保存 =====
-    public void saveImuDataToCsv(String name) {
-        saveImuDataToCsv(name, false);
+    public synchronized void saveSinBPDToCsv(String name, boolean isMode1) {
+        recorded.saveSinBPDToCsv(name, isMode1);
     }
 
-    public void saveImuDataToCsv(String name, boolean isMode1) {
-        File downloadFolder = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-        File csvFile = new File(downloadFolder, name + "_IMU_Data.csv");
-        String csvContent = imuRecorder.buildCsv();
-
-        try (FileWriter writer = new FileWriter(csvFile)) {
-            writer.write(csvContent);
-            ui.post(() ->
-                    Toast.makeText(ctx, "IMUデータ 保存完了", Toast.LENGTH_SHORT).show()
-            );
-        } catch (IOException e) {
-            Log.e("GreenValueAnalyzer", "IMUデータ 保存失敗", e);
-            ui.post(() ->
-                    Toast.makeText(ctx, "IMUデータ 保存失敗", Toast.LENGTH_SHORT).show()
-            );
-        }
-
-        saveToPCIfConnected(name, name + "_IMU_Data.csv", csvContent, isMode1);
-    }
-
-    // ===== RTBP専用CSV保存 =====
-    public void saveRTBPToCsv(String name) {
-        saveRTBPToCsv(name, false);
-    }
-    
-    public void saveRTBPToCsv(String name, boolean isMode1) {
-        File downloadFolder = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-        File csvFile = new File(downloadFolder, name + "_RTBP.csv");
-        List<BPPostProcessor.Result> postResults = BPPostprocessReplay.buildSeries(
-                BPPostProcessor.Method.RTBP,
-                recTrainingTs.size(),
-                recM1_SBP,
-                recM1_DBP,
-                recM1_OutputValid,
-                recM1_RejectReason);
-        double[] postCoefficients = BPPostProcessor.getCalibrationCoefficients(BPPostProcessor.Method.RTBP);
-
-        if (recTrainingTs.isEmpty() || recM1_A.isEmpty()) {
-            ui.post(() ->
-                    Toast.makeText(ctx, "記録されたRTBPデータがありません", Toast.LENGTH_SHORT).show()
-            );
-            return;
-        }
-
-        StringBuilder csvContent = new StringBuilder();
-        csvContent.append("経過時間_秒, A, HR, V2P_relTTP, P2V_relTTP, A_used, HR_used, V2P_relTTP_used, P2V_relTTP_used, SBP, DBP, SBP_process, DBP_process, IBI_input_ms, IBI_smoothed_ms, used_smoothed_ibi, SBP_raw, DBP_raw, clamp_applied, feature_clamp_applied, output_valid, feature_clamp_reason, reject_reason, MAP_raw, PP_raw, MAP_smoothed, PP_smoothed, MAP_calibrated, PP_calibrated, SBP_smoothed, DBP_smoothed, SBP_calibrated, DBP_calibrated, postprocess_applied, POST_map_a, POST_map_b, POST_pp_a, POST_pp_b, POST_alpha_map, POST_alpha_pp\n");
-
-        int maxSize = recTrainingTs.size();
-        for (int i = 0; i < maxSize; i++) {
-            BPPostProcessor.Result postResult = BPPostprocessReplay.getResult(postResults, i);
-            // 開始時点からの経過時間（秒）を計算
-            double elapsedSeconds = (recordingStartTime > 0) ? 
-                (recTrainingTs.get(i) - recordingStartTime) / 1000.0 : 0.0;
-            
-            csvContent.append(String.format(Locale.getDefault(), "%.3f", elapsedSeconds)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM1_A.size() ? recM1_A.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM1_HR.size() ? recM1_HR.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM1_V2P_relTTP.size() ? recM1_V2P_relTTP.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM1_P2V_relTTP.size() ? recM1_P2V_relTTP.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM1_A_Used.size() ? recM1_A_Used.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM1_HR_Used.size() ? recM1_HR_Used.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM1_V2P_relTTP_Used.size() ? recM1_V2P_relTTP_Used.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM1_P2V_relTTP_Used.size() ? recM1_P2V_relTTP_Used.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recM1_SBP.size() ? recM1_SBP.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recM1_DBP.size() ? recM1_DBP.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recM1_SBP.size() ? recM1_SBP.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recM1_DBP.size() ? recM1_DBP.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM1_IbiInput.size() ? recM1_IbiInput.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM1_SmoothedIbi.size() ? recM1_SmoothedIbi.get(i) : 0.0)).append(", ")
-                    .append(i < recM1_UsedSmoothedIbi.size() ? recM1_UsedSmoothedIbi.get(i) : 0).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recM1_SBP_Raw.size() ? recM1_SBP_Raw.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recM1_DBP_Raw.size() ? recM1_DBP_Raw.get(i) : 0.0)).append(", ")
-                    .append(i < recM1_ClampApplied.size() ? recM1_ClampApplied.get(i) : 0).append(", ")
-                    .append(i < recM1_FeatureClampApplied.size() ? recM1_FeatureClampApplied.get(i) : 0).append(", ")
-                    .append(i < recM1_OutputValid.size() ? recM1_OutputValid.get(i) : 0).append(", ")
-                    .append(CsvFormatUtils.sanitizeCsvText(i < recM1_FeatureClampReason.size() ? recM1_FeatureClampReason.get(i) : "missing")).append(", ")
-                    .append(CsvFormatUtils.sanitizeCsvText(i < recM1_RejectReason.size() ? recM1_RejectReason.get(i) : "missing")).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", postResult.mapRaw)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", postResult.ppRaw)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", postResult.mapSmoothed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", postResult.ppSmoothed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", postResult.mapCalibrated)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", postResult.ppCalibrated)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", postResult.sbpSmoothed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", postResult.dbpSmoothed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", postResult.sbpCalibrated)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", postResult.dbpCalibrated)).append(", ")
-                    .append(postResult.postprocessApplied).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", postCoefficients[0])).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", postCoefficients[1])).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", postCoefficients[2])).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", postCoefficients[3])).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", BPPostProcessor.getAlphaMap())).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", BPPostProcessor.getAlphaPp()))
-                    .append("\n");
-        }
-
-        try (FileWriter writer = new FileWriter(csvFile)) {
-            writer.write(csvContent.toString());
-            ui.post(() ->
-                    Toast.makeText(ctx, "RTBPデータ 保存完了", Toast.LENGTH_SHORT).show()
-            );
-        } catch (IOException e) {
-            e.printStackTrace();
-            ui.post(() ->
-                    Toast.makeText(ctx, "RTBPデータ 保存失敗", Toast.LENGTH_SHORT).show()
-            );
-        }
-        
-        // PCにも保存（mode-1の場合）
-        saveToPCIfConnected(name, name + "_RTBP.csv", csvContent.toString(), isMode1);
-    }
-
-    // ===== SinBP(M)専用CSV保存 =====
-    public void saveSinBPMToCsv(String name) {
-        saveSinBPMToCsv(name, false);
-    }
-    
-    public void saveSinBPMToCsv(String name, boolean isMode1) {
-        File downloadFolder = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-        File csvFile = new File(downloadFolder, name + "_SinBP_M.csv");
-        List<BPPostProcessor.Result> postResults = BPPostprocessReplay.buildSeries(
-                BPPostProcessor.Method.SIN_BP_M,
-                recTrainingTs.size(),
-                recM3_SBP,
-                recM3_DBP,
-                recM3_OutputValid,
-                recM3_RejectReason);
-        double[] postCoefficients = BPPostProcessor.getCalibrationCoefficients(BPPostProcessor.Method.SIN_BP_M);
-
-        if (recTrainingTs.isEmpty() || recM3_A.isEmpty()) {
-            ui.post(() ->
-                    Toast.makeText(ctx, "記録されたSinBP(M)データがありません", Toast.LENGTH_SHORT).show()
-            );
-            return;
-        }
-
-        StringBuilder csvContent = new StringBuilder();
-        csvContent.append("経過時間_秒, A, HR, Mean, Phi, A_used, HR_used, Mean_used, sinPhi_used, cosPhi_used, SBP, DBP, SBP_process, DBP_process, sinPhi, cosPhi, fit_a, fit_b, fit_rmse, IBI_current_ms, IBI_smoothed_ms, used_smoothed_ibi, beat_sample_count, beat_min, beat_max, beat_range, beat_std, systole_ratio, diastole_ratio, SBP_raw, DBP_raw, SBP_attempt_final, DBP_attempt_final, constraint_applied, clamp_applied, feature_clamp_applied, output_valid, feature_clamp_reason, reject_reason, MAP_raw, PP_raw, MAP_smoothed, PP_smoothed, MAP_calibrated, PP_calibrated, SBP_smoothed, DBP_smoothed, SBP_calibrated, DBP_calibrated, postprocess_applied, POST_map_a, POST_map_b, POST_pp_a, POST_pp_b, POST_alpha_map, POST_alpha_pp\n");
-
-        int maxSize = recTrainingTs.size();
-        for (int i = 0; i < maxSize; i++) {
-            BPPostProcessor.Result postResult = BPPostprocessReplay.getResult(postResults, i);
-            // 開始時点からの経過時間（秒）を計算
-            double elapsedSeconds = (recordingStartTime > 0) ? 
-                (recTrainingTs.get(i) - recordingStartTime) / 1000.0 : 0.0;
-            
-            csvContent.append(String.format(Locale.getDefault(), "%.3f", elapsedSeconds)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM3_A.size() ? recM3_A.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM3_HR.size() ? recM3_HR.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM3_Mean.size() ? recM3_Mean.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM3_Phi.size() ? recM3_Phi.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM3_A_Used.size() ? recM3_A_Used.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM3_HR_Used.size() ? recM3_HR_Used.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM3_Mean_Used.size() ? recM3_Mean_Used.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM3_SinPhi_Used.size() ? recM3_SinPhi_Used.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM3_CosPhi_Used.size() ? recM3_CosPhi_Used.get(i) : 1.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recM3_SBP.size() ? recM3_SBP.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recM3_DBP.size() ? recM3_DBP.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recM3_SBP.size() ? recM3_SBP.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recM3_DBP.size() ? recM3_DBP.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM3_SinPhi.size() ? recM3_SinPhi.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM3_CosPhi.size() ? recM3_CosPhi.get(i) : 1.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM3_FitA.size() ? recM3_FitA.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM3_FitB.size() ? recM3_FitB.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM3_FitRMSE.size() ? recM3_FitRMSE.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM3_IbiCurrent.size() ? recM3_IbiCurrent.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM3_SmoothedIbi.size() ? recM3_SmoothedIbi.get(i) : 0.0)).append(", ")
-                    .append(i < recM3_UsedSmoothedIbi.size() ? recM3_UsedSmoothedIbi.get(i) : 0).append(", ")
-                    .append(i < recM3_BeatSampleCount.size() ? recM3_BeatSampleCount.get(i) : 0).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM3_BeatMin.size() ? recM3_BeatMin.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM3_BeatMax.size() ? recM3_BeatMax.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM3_BeatRange.size() ? recM3_BeatRange.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM3_BeatStd.size() ? recM3_BeatStd.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM3_SystoleRatio.size() ? recM3_SystoleRatio.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recM3_DiastoleRatio.size() ? recM3_DiastoleRatio.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recM3_SBP_Raw.size() ? recM3_SBP_Raw.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recM3_DBP_Raw.size() ? recM3_DBP_Raw.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recM3_SBP_AttemptFinal.size() ? recM3_SBP_AttemptFinal.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recM3_DBP_AttemptFinal.size() ? recM3_DBP_AttemptFinal.get(i) : 0.0)).append(", ")
-                    .append(i < recM3_ConstraintApplied.size() ? recM3_ConstraintApplied.get(i) : 0).append(", ")
-                    .append(i < recM3_ClampApplied.size() ? recM3_ClampApplied.get(i) : 0).append(", ")
-                    .append(i < recM3_FeatureClampApplied.size() ? recM3_FeatureClampApplied.get(i) : 0).append(", ")
-                    .append(i < recM3_OutputValid.size() ? recM3_OutputValid.get(i) : 0).append(", ")
-                    .append(CsvFormatUtils.sanitizeCsvText(i < recM3_FeatureClampReason.size() ? recM3_FeatureClampReason.get(i) : "missing")).append(", ")
-                    .append(CsvFormatUtils.sanitizeCsvText(i < recM3_RejectReason.size() ? recM3_RejectReason.get(i) : "missing")).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", postResult.mapRaw)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", postResult.ppRaw)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", postResult.mapSmoothed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", postResult.ppSmoothed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", postResult.mapCalibrated)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", postResult.ppCalibrated)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", postResult.sbpSmoothed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", postResult.dbpSmoothed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", postResult.sbpCalibrated)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", postResult.dbpCalibrated)).append(", ")
-                    .append(postResult.postprocessApplied).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", postCoefficients[0])).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", postCoefficients[1])).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", postCoefficients[2])).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", postCoefficients[3])).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", BPPostProcessor.getAlphaMap())).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", BPPostProcessor.getAlphaPp()))
-                    .append("\n");
-        }
-
-        try (FileWriter writer = new FileWriter(csvFile)) {
-            writer.write(csvContent.toString());
-            ui.post(() ->
-                    Toast.makeText(ctx, "SinBP(M)データ 保存完了", Toast.LENGTH_SHORT).show()
-            );
-        } catch (IOException e) {
-            e.printStackTrace();
-            ui.post(() ->
-                    Toast.makeText(ctx, "SinBP(M)データ 保存失敗", Toast.LENGTH_SHORT).show()
-            );
-        }
-        
-        // PCにも保存（mode-1の場合）
-        saveToPCIfConnected(name, name + "_SinBP_M.csv", csvContent.toString(), isMode1);
-    }
-
-    // ===== SinBP(D)専用CSV保存 =====
-    public void saveSinBPDToCsv(String name) {
-        saveSinBPDToCsv(name, false);
-    }
-    
-    public void saveSinBPDToCsv(String name, boolean isMode1) {
-        File downloadFolder = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-        File csvFile = new File(downloadFolder, name + "_SinBP_D.csv");
-        List<BPPostProcessor.Result> postResults = BPPostprocessReplay.buildSeries(
-                BPPostProcessor.Method.SIN_BP_D,
-                recTrainingTs.size(),
-                recM2_SBP,
-                recM2_DBP,
-                recM2_OutputValid,
-                recM2_RejectReason);
-        double[] postCoefficients = BPPostProcessor.getCalibrationCoefficients(BPPostProcessor.Method.SIN_BP_D);
-        BPPostProcessor eOnlyPostProcessor = new BPPostProcessor(BPPostProcessor.Method.SIN_BP_D);
-        BPPostProcessor e2PostProcessor = new BPPostProcessor(BPPostProcessor.Method.SIN_BP_D);
-        BPPostProcessor localAPostProcessor = new BPPostProcessor(BPPostProcessor.Method.SIN_BP_D);
-        double[] m2SbpCoefficients = SinBPDistortion.getSbpCoefficients();
-        double[] m2DbpCoefficients = SinBPDistortion.getDbpCoefficients();
-        double[] m2SbpBaseCoefficients = SinBPDistortion.getSbpBaseCoefficients();
-        double[] m2DbpBaseCoefficients = SinBPDistortion.getDbpBaseCoefficients();
-        double[] m2SbpCorrectionCoefficients = SinBPDistortion.getSbpCorrectionCoefficients();
-        double[] m2DbpCorrectionCoefficients = SinBPDistortion.getDbpCorrectionCoefficients();
-
-        if (recTrainingTs.isEmpty() || recM2_A.isEmpty()) {
-            ui.post(() ->
-                    Toast.makeText(ctx, "記録されたSinBP(D)データがありません", Toast.LENGTH_SHORT).show()
-            );
-            return;
-        }
-
-        StringBuilder csvContent = new StringBuilder();
-        csvContent.append("経過時間_秒, A, HR, V2P_relTTP, P2V_relTTP, E, Stiffness, A_used, HR_used, V2P_relTTP_used, P2V_relTTP_used, E_used, Stiffness_used, ")
-                .append("SBP, DBP, SBP_process, DBP_process, Mean, Phi, sinPhi, cosPhi, fit_a, fit_b, IBI_current_ms, IBI_smoothed_ms, used_smoothed_ibi, ")
-                .append("beat_sample_count, beat_min, beat_max, beat_range, beat_std, systole_ratio, diastole_ratio, ")
-                .append("SBP_raw, DBP_raw, SBP_base, DBP_base, SBP_correction, DBP_correction, SBP_attempt_final, DBP_attempt_final, ")
-                .append("constraint_applied, clamp_applied, feature_clamp_applied, output_valid, feature_clamp_reason, reject_reason, ")
-                .append("M2_SBP_ALPHA0, M2_SBP_ALPHA1, M2_SBP_ALPHA2, M2_SBP_ALPHA3, M2_SBP_ALPHA4, M2_SBP_ALPHA5, ")
-                .append("M2_DBP_BETA0, M2_DBP_BETA1, M2_DBP_BETA2, M2_DBP_BETA3, M2_DBP_BETA4, M2_DBP_BETA5, ")
-                .append("M2_SBP_BASE_C0, M2_SBP_BASE_C1, M2_SBP_BASE_C2, M2_SBP_BASE_C3, M2_SBP_BASE_C4, ")
-                .append("M2_DBP_BASE_D0, M2_DBP_BASE_D1, M2_DBP_BASE_D2, M2_DBP_BASE_D3, M2_DBP_BASE_D4, ")
-                .append("M2_SBP_CORR_G0, M2_SBP_CORR_G1, ")
-                .append("M2_DBP_CORR_H0, M2_DBP_CORR_H1, ")
-                .append("M2_SBP_term_intercept, M2_SBP_term_A, M2_SBP_term_HR, M2_SBP_term_V2P_relTTP, M2_SBP_term_P2V_relTTP, M2_SBP_term_E, ")
-                .append("M2_DBP_term_intercept, M2_DBP_term_A, M2_DBP_term_HR, M2_DBP_term_V2P_relTTP, M2_DBP_term_P2V_relTTP, M2_DBP_term_E, ")
-                .append("MAP_raw, PP_raw, MAP_smoothed, PP_smoothed, MAP_calibrated, PP_calibrated, SBP_smoothed, DBP_smoothed, SBP_calibrated, DBP_calibrated, postprocess_applied, POST_map_a, POST_map_b, POST_pp_a, POST_pp_b, POST_alpha_map, POST_alpha_pp, ");
-        CsvFormatUtils.appendVariantHeader(csvContent, SinBPDistortionComparison.METHOD_E_ONLY, SinBPDistortionComparison.E_ONLY_LABELS);
-        csvContent.append(", ");
-        CsvFormatUtils.appendVariantHeader(csvContent, SinBPDistortionComparison.METHOD_E2, SinBPDistortionComparison.E2_LABELS);
-        csvContent.append(", ");
-        CsvFormatUtils.appendVariantHeader(csvContent, SinBPDistortionComparison.METHOD_LOCAL_A, SinBPDistortionComparison.LOCAL_A_LABELS);
-        csvContent.append("\n");
-
-        int maxSize = recTrainingTs.size();
-        for (int i = 0; i < maxSize; i++) {
-            BPPostProcessor.Result postResult = BPPostprocessReplay.getResult(postResults, i);
-            // 開始時点からの経過時間（秒）を計算
-            double elapsedSeconds = (recordingStartTime > 0) ? 
-                (recTrainingTs.get(i) - recordingStartTime) / 1000.0 : 0.0;
-
-            double m2A = i < recM2_A.size() ? recM2_A.get(i) : 0.0;
-            double m2Hr = i < recM2_HR.size() ? recM2_HR.get(i) : 0.0;
-            double m2V2p = i < recM2_V2P_relTTP.size() ? recM2_V2P_relTTP.get(i) : 0.0;
-            double m2P2v = i < recM2_P2V_relTTP.size() ? recM2_P2V_relTTP.get(i) : 0.0;
-            double m2E = i < recM2_E.size() ? recM2_E.get(i) : 0.0;
-            double m2Stiffness = i < recM2_Stiffness.size() ? recM2_Stiffness.get(i) : 0.0;
-            double m2Sbp = i < recM2_SBP.size() ? recM2_SBP.get(i) : 0.0;
-            double m2Dbp = i < recM2_DBP.size() ? recM2_DBP.get(i) : 0.0;
-            double m2Mean = i < recM2_Mean.size() ? recM2_Mean.get(i) : 0.0;
-            double m2Phi = i < recM2_Phi.size() ? recM2_Phi.get(i) : 0.0;
-            double m2SinPhi = i < recM2_SinPhi.size() ? recM2_SinPhi.get(i) : 0.0;
-            double m2CosPhi = i < recM2_CosPhi.size() ? recM2_CosPhi.get(i) : 1.0;
-            double m2FitA = i < recM2_FitA.size() ? recM2_FitA.get(i) : 0.0;
-            double m2FitB = i < recM2_FitB.size() ? recM2_FitB.get(i) : 0.0;
-            double m2IbiCurrent = i < recM2_IbiCurrent.size() ? recM2_IbiCurrent.get(i) : 0.0;
-            double m2SmoothedIbi = i < recM2_SmoothedIbi.size() ? recM2_SmoothedIbi.get(i) : 0.0;
-            int m2UsedSmoothedIbi = i < recM2_UsedSmoothedIbi.size() ? recM2_UsedSmoothedIbi.get(i) : 0;
-            double m2AUsed = i < recM2_A_Used.size() ? recM2_A_Used.get(i) : m2A;
-            double m2HrUsed = i < recM2_HR_Used.size() ? recM2_HR_Used.get(i) : m2Hr;
-            double m2V2pUsed = i < recM2_V2P_relTTP_Used.size() ? recM2_V2P_relTTP_Used.get(i) : m2V2p;
-            double m2P2vUsed = i < recM2_P2V_relTTP_Used.size() ? recM2_P2V_relTTP_Used.get(i) : m2P2v;
-            double m2EUsed = i < recM2_E_Used.size() ? recM2_E_Used.get(i) : m2E;
-            double m2StiffnessUsed = i < recM2_Stiffness_Used.size() ? recM2_Stiffness_Used.get(i) : m2Stiffness;
-            int m2BeatSampleCount = i < recM2_BeatSampleCount.size() ? recM2_BeatSampleCount.get(i) : 0;
-            double m2BeatMin = i < recM2_BeatMin.size() ? recM2_BeatMin.get(i) : 0.0;
-            double m2BeatMax = i < recM2_BeatMax.size() ? recM2_BeatMax.get(i) : 0.0;
-            double m2BeatRange = i < recM2_BeatRange.size() ? recM2_BeatRange.get(i) : 0.0;
-            double m2BeatStd = i < recM2_BeatStd.size() ? recM2_BeatStd.get(i) : 0.0;
-            double m2SystoleRatio = i < recM2_SystoleRatio.size() ? recM2_SystoleRatio.get(i) : 0.0;
-            double m2DiastoleRatio = i < recM2_DiastoleRatio.size() ? recM2_DiastoleRatio.get(i) : 0.0;
-            double m2SbpRaw = i < recM2_SBP_Raw.size() ? recM2_SBP_Raw.get(i) : 0.0;
-            double m2DbpRaw = i < recM2_DBP_Raw.size() ? recM2_DBP_Raw.get(i) : 0.0;
-            double m2SbpBase = i < recM2_SBP_Base.size() ? recM2_SBP_Base.get(i) : 0.0;
-            double m2DbpBase = i < recM2_DBP_Base.size() ? recM2_DBP_Base.get(i) : 0.0;
-            double m2SbpCorrection = i < recM2_SBP_Correction.size() ? recM2_SBP_Correction.get(i) : 0.0;
-            double m2DbpCorrection = i < recM2_DBP_Correction.size() ? recM2_DBP_Correction.get(i) : 0.0;
-            double m2SbpAttemptFinal = i < recM2_SBP_AttemptFinal.size() ? recM2_SBP_AttemptFinal.get(i) : 0.0;
-            double m2DbpAttemptFinal = i < recM2_DBP_AttemptFinal.size() ? recM2_DBP_AttemptFinal.get(i) : 0.0;
-            int m2ConstraintApplied = i < recM2_ConstraintApplied.size() ? recM2_ConstraintApplied.get(i) : 0;
-            int m2ClampApplied = i < recM2_ClampApplied.size() ? recM2_ClampApplied.get(i) : 0;
-            int m2FeatureClampApplied = i < recM2_FeatureClampApplied.size() ? recM2_FeatureClampApplied.get(i) : 0;
-            int m2OutputValid = i < recM2_OutputValid.size() ? recM2_OutputValid.get(i) : 0;
-            String m2FeatureClampReason = i < recM2_FeatureClampReason.size() ? recM2_FeatureClampReason.get(i) : "missing";
-            String m2RejectReason = i < recM2_RejectReason.size() ? recM2_RejectReason.get(i) : "missing";
-            double[] m2Features = new double[] { m2AUsed, m2HrUsed, m2V2pUsed, m2P2vUsed, m2EUsed };
-            double[] m2SbpTerms = CsvFormatUtils.computeLinearTerms(
-                    m2SbpCoefficients[0], Arrays.copyOfRange(m2SbpCoefficients, 1, m2SbpCoefficients.length), m2Features);
-            double[] m2DbpTerms = CsvFormatUtils.computeLinearTerms(
-                    m2DbpCoefficients[0], Arrays.copyOfRange(m2DbpCoefficients, 1, m2DbpCoefficients.length), m2Features);
-            SinBPDistortionComparison.VariantResult m2EOnlyVariant =
-                    SinBPDistortionComparison.estimateEOnly(m2A, m2Hr, m2V2p, m2P2v, m2E);
-            SinBPDistortionComparison.VariantResult m2E2Variant =
-                    SinBPDistortionComparison.estimateE2(m2A, m2Hr, m2V2p, m2P2v, m2E);
-            SinBPDistortionComparison.VariantResult m2LocalAVariant =
-                    SinBPDistortionComparison.estimateLocalA(m2BeatRange, m2Hr, m2V2p, m2P2v, m2E);
-            BPPostProcessor.Result m2EOnlyPostResult =
-                    CsvFormatUtils.buildVariantPostprocessResult(eOnlyPostProcessor, m2EOnlyVariant);
-            BPPostProcessor.Result m2E2PostResult =
-                    CsvFormatUtils.buildVariantPostprocessResult(e2PostProcessor, m2E2Variant);
-            BPPostProcessor.Result m2LocalAPostResult =
-                    CsvFormatUtils.buildVariantPostprocessResult(localAPostProcessor, m2LocalAVariant);
-
-            csvContent.append(String.format(Locale.getDefault(), "%.3f", elapsedSeconds)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2A)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2Hr)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2V2p)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2P2v)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2E)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2Stiffness)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2AUsed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2HrUsed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2V2pUsed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2P2vUsed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2EUsed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2StiffnessUsed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m2Sbp)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m2Dbp)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m2Sbp)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m2Dbp)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2Mean)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2Phi)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2SinPhi)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2CosPhi)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2FitA)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2FitB)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2IbiCurrent)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2SmoothedIbi)).append(", ")
-                    .append(m2UsedSmoothedIbi).append(", ")
-                    .append(m2BeatSampleCount).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2BeatMin)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2BeatMax)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2BeatRange)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2BeatStd)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2SystoleRatio)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2DiastoleRatio)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m2SbpRaw)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m2DbpRaw)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m2SbpBase)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m2DbpBase)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m2SbpCorrection)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m2DbpCorrection)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m2SbpAttemptFinal)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m2DbpAttemptFinal)).append(", ")
-                    .append(m2ConstraintApplied).append(", ")
-                    .append(m2ClampApplied).append(", ")
-                    .append(m2FeatureClampApplied).append(", ")
-                    .append(m2OutputValid).append(", ")
-                    .append(CsvFormatUtils.sanitizeCsvText(m2FeatureClampReason)).append(", ")
-                    .append(CsvFormatUtils.sanitizeCsvText(m2RejectReason)).append(", ")
-                    .append(CsvFormatUtils.formatCoefficients(m2SbpCoefficients)).append(", ")
-                    .append(CsvFormatUtils.formatCoefficients(m2DbpCoefficients)).append(", ")
-                    .append(CsvFormatUtils.formatCoefficients(m2SbpBaseCoefficients)).append(", ")
-                    .append(CsvFormatUtils.formatCoefficients(m2DbpBaseCoefficients)).append(", ")
-                    .append(CsvFormatUtils.formatCoefficients(m2SbpCorrectionCoefficients)).append(", ")
-                    .append(CsvFormatUtils.formatCoefficients(m2DbpCorrectionCoefficients)).append(", ")
-                    .append(CsvFormatUtils.formatValues(m2SbpTerms)).append(", ")
-                    .append(CsvFormatUtils.formatValues(m2DbpTerms)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", postResult.mapRaw)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", postResult.ppRaw)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", postResult.mapSmoothed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", postResult.ppSmoothed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", postResult.mapCalibrated)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", postResult.ppCalibrated)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", postResult.sbpSmoothed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", postResult.dbpSmoothed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", postResult.sbpCalibrated)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", postResult.dbpCalibrated)).append(", ")
-                    .append(postResult.postprocessApplied).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", postCoefficients[0])).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", postCoefficients[1])).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", postCoefficients[2])).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", postCoefficients[3])).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", BPPostProcessor.getAlphaMap())).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", BPPostProcessor.getAlphaPp())).append(", ");
-            CsvFormatUtils.appendVariantValues(csvContent, m2EOnlyVariant, m2EOnlyPostResult, postCoefficients);
-            csvContent.append(", ");
-            CsvFormatUtils.appendVariantValues(csvContent, m2E2Variant, m2E2PostResult, postCoefficients);
-            csvContent.append(", ");
-            CsvFormatUtils.appendVariantValues(csvContent, m2LocalAVariant, m2LocalAPostResult, postCoefficients);
-            csvContent
-                    .append("\n");
-        }
-
-        try (FileWriter writer = new FileWriter(csvFile)) {
-            writer.write(csvContent.toString());
-            ui.post(() ->
-                    Toast.makeText(ctx, "SinBP(D)データ 保存完了", Toast.LENGTH_SHORT).show()
-            );
-        } catch (IOException e) {
-            e.printStackTrace();
-            ui.post(() ->
-                    Toast.makeText(ctx, "SinBP(D)データ 保存失敗", Toast.LENGTH_SHORT).show()
-            );
-        }
-        
-        // PCにも保存（mode-1の場合）
-        saveToPCIfConnected(name, name + "_SinBP_D.csv", csvContent.toString(), isMode1);
-    }
-
-    // ===== 学習用CSV保存（BP_Analysis用、後方互換性のため残す） =====
-    public void saveTrainingDataToCsv(String name) {
-        saveTrainingDataToCsv(name, false);
-    }
-    
-    public void saveTrainingDataToCsv(String name, boolean isMode1) {
-        saveTrainingDataToCsvInternal(name, isMode1, true);
-    }
-
-    private RealtimeBaselineReplay.ResultSet buildRealtimeBaselineResults(
-            List<BPPostProcessor.Result> m1PostResults,
-            List<BPPostProcessor.Result> m2PostResults,
-            List<BPPostProcessor.Result> m3PostResults,
-            double[] m1SbpCoefficients,
-            double[] m1DbpCoefficients,
-            double[] m2SbpCoefficients,
-            double[] m2DbpCoefficients,
-            double[] m3SbpCoefficients,
-            double[] m3DbpCoefficients) {
-        int size = recTrainingTs.size();
-        List<SinBPDistortionComparison.VariantResult> eOnlyVariants = new ArrayList<>(size);
-        List<SinBPDistortionComparison.VariantResult> e2Variants = new ArrayList<>(size);
-        List<SinBPDistortionComparison.VariantResult> localAVariants = new ArrayList<>(size);
-
-        for (int i = 0; i < size; i++) {
-            double m2A = doubleAt(recM2_A, i, 0.0);
-            double m2Hr = doubleAt(recM2_HR, i, 0.0);
-            double m2V2p = doubleAt(recM2_V2P_relTTP, i, 0.0);
-            double m2P2v = doubleAt(recM2_P2V_relTTP, i, 0.0);
-            double m2E = doubleAt(recM2_E, i, 0.0);
-            double m2BeatRange = doubleAt(recM2_BeatRange, i, 0.0);
-            eOnlyVariants.add(SinBPDistortionComparison.estimateEOnly(m2A, m2Hr, m2V2p, m2P2v, m2E));
-            e2Variants.add(SinBPDistortionComparison.estimateE2(m2A, m2Hr, m2V2p, m2P2v, m2E));
-            localAVariants.add(SinBPDistortionComparison.estimateLocalA(m2BeatRange, m2Hr, m2V2p, m2P2v, m2E));
-        }
-
-        List<BPPostProcessor.Result> eOnlyPostResults = buildVariantPostResults(eOnlyVariants);
-        List<BPPostProcessor.Result> e2PostResults = buildVariantPostResults(e2Variants);
-        List<BPPostProcessor.Result> localAPostResults = buildVariantPostResults(localAVariants);
-
-        List<RealtimeBaselineReplay.Row> rows = new ArrayList<>(size);
-        for (int i = 0; i < size; i++) {
-            RealtimeBaselineReplay.Row row = new RealtimeBaselineReplay.Row()
-                    .setStatus("RTBP", intAt(recM1_OutputValid, i, 0), stringAt(recM1_RejectReason, i, "missing"))
-                    .setStatus("SinBP_D", intAt(recM2_OutputValid, i, 0), stringAt(recM2_RejectReason, i, "missing"))
-                    .setStatus("SinBP_M", intAt(recM3_OutputValid, i, 0), stringAt(recM3_RejectReason, i, "missing"));
-
-            double m1A = doubleAt(recM1_A, i, 0.0);
-            double m1Hr = doubleAt(recM1_HR, i, 0.0);
-            double m1V2p = doubleAt(recM1_V2P_relTTP, i, 0.0);
-            double m1P2v = doubleAt(recM1_P2V_relTTP, i, 0.0);
-            double m1Sbp = doubleAt(recM1_SBP, i, 0.0);
-            double m1Dbp = doubleAt(recM1_DBP, i, 0.0);
-            double m1AUsed = doubleAt(recM1_A_Used, i, m1A);
-            double m1HrUsed = doubleAt(recM1_HR_Used, i, m1Hr);
-            double m1V2pUsed = doubleAt(recM1_V2P_relTTP_Used, i, m1V2p);
-            double m1P2vUsed = doubleAt(recM1_P2V_relTTP_Used, i, m1P2v);
-            double m1SbpRaw = doubleAt(recM1_SBP_Raw, i, 0.0);
-            double m1DbpRaw = doubleAt(recM1_DBP_Raw, i, 0.0);
-            double[] m1Features = new double[] {m1AUsed, m1HrUsed, m1V2pUsed, m1P2vUsed};
-            putCoreBp(row, "M1", m1Sbp, m1Dbp, m1SbpRaw, m1DbpRaw, BPPostprocessReplay.getResult(m1PostResults, i));
-            row.put("M1_A", m1A)
-                    .put("M1_A_used", m1AUsed)
-                    .put("M1_HR", m1Hr)
-                    .put("M1_HR_used", m1HrUsed)
-                    .put("M1_V2P_relTTP", m1V2p)
-                    .put("M1_V2P_relTTP_used", m1V2pUsed)
-                    .put("M1_P2V_relTTP", m1P2v)
-                    .put("M1_P2V_relTTP_used", m1P2vUsed);
-            putTerms(row, "M1_SBP_term_", new String[] {"intercept", "A", "HR", "V2P_relTTP", "P2V_relTTP"},
-                    CsvFormatUtils.computeLinearTerms(m1SbpCoefficients[0], Arrays.copyOfRange(m1SbpCoefficients, 1, m1SbpCoefficients.length), m1Features));
-            putTerms(row, "M1_DBP_term_", new String[] {"intercept", "A", "HR", "V2P_relTTP", "P2V_relTTP"},
-                    CsvFormatUtils.computeLinearTerms(m1DbpCoefficients[0], Arrays.copyOfRange(m1DbpCoefficients, 1, m1DbpCoefficients.length), m1Features));
-
-            double m2A = doubleAt(recM2_A, i, 0.0);
-            double m2Hr = doubleAt(recM2_HR, i, 0.0);
-            double m2V2p = doubleAt(recM2_V2P_relTTP, i, 0.0);
-            double m2P2v = doubleAt(recM2_P2V_relTTP, i, 0.0);
-            double m2E = doubleAt(recM2_E, i, 0.0);
-            double m2Stiffness = doubleAt(recM2_Stiffness, i, 0.0);
-            double m2Sbp = doubleAt(recM2_SBP, i, 0.0);
-            double m2Dbp = doubleAt(recM2_DBP, i, 0.0);
-            double m2AUsed = doubleAt(recM2_A_Used, i, m2A);
-            double m2HrUsed = doubleAt(recM2_HR_Used, i, m2Hr);
-            double m2V2pUsed = doubleAt(recM2_V2P_relTTP_Used, i, m2V2p);
-            double m2P2vUsed = doubleAt(recM2_P2V_relTTP_Used, i, m2P2v);
-            double m2EUsed = doubleAt(recM2_E_Used, i, m2E);
-            double m2StiffnessUsed = doubleAt(recM2_Stiffness_Used, i, m2Stiffness);
-            double m2SbpRaw = doubleAt(recM2_SBP_Raw, i, 0.0);
-            double m2DbpRaw = doubleAt(recM2_DBP_Raw, i, 0.0);
-            double[] m2Features = new double[] {m2AUsed, m2HrUsed, m2V2pUsed, m2P2vUsed, m2EUsed};
-            putCoreBp(row, "M2", m2Sbp, m2Dbp, m2SbpRaw, m2DbpRaw, BPPostprocessReplay.getResult(m2PostResults, i));
-            row.put("M2_A", m2A)
-                    .put("M2_A_used", m2AUsed)
-                    .put("M2_HR", m2Hr)
-                    .put("M2_HR_used", m2HrUsed)
-                    .put("M2_V2P_relTTP", m2V2p)
-                    .put("M2_V2P_relTTP_used", m2V2pUsed)
-                    .put("M2_P2V_relTTP", m2P2v)
-                    .put("M2_P2V_relTTP_used", m2P2vUsed)
-                    .put("M2_E", m2E)
-                    .put("M2_E_used", m2EUsed)
-                    .put("M2_Stiffness", m2Stiffness)
-                    .put("M2_Stiffness_used", m2StiffnessUsed)
-                    .put("M2_Mean", doubleAt(recM2_Mean, i, 0.0))
-                    .put("M2_Phi", doubleAt(recM2_Phi, i, 0.0))
-                    .put("M2_sinPhi", doubleAt(recM2_SinPhi, i, 0.0))
-                    .put("M2_cosPhi", doubleAt(recM2_CosPhi, i, 1.0))
-                    .put("M2_beat_range", doubleAt(recM2_BeatRange, i, 0.0))
-                    .put("M2_beat_std", doubleAt(recM2_BeatStd, i, 0.0))
-                    .put("M2_systole_ratio", doubleAt(recM2_SystoleRatio, i, 0.0))
-                    .put("M2_diastole_ratio", doubleAt(recM2_DiastoleRatio, i, 0.0));
-            putTerms(row, "M2_SBP_term_", new String[] {"intercept", "A", "HR", "V2P_relTTP", "P2V_relTTP", "E"},
-                    CsvFormatUtils.computeLinearTerms(m2SbpCoefficients[0], Arrays.copyOfRange(m2SbpCoefficients, 1, m2SbpCoefficients.length), m2Features));
-            putTerms(row, "M2_DBP_term_", new String[] {"intercept", "A", "HR", "V2P_relTTP", "P2V_relTTP", "E"},
-                    CsvFormatUtils.computeLinearTerms(m2DbpCoefficients[0], Arrays.copyOfRange(m2DbpCoefficients, 1, m2DbpCoefficients.length), m2Features));
-
-            putVariant(row, SinBPDistortionComparison.METHOD_E_ONLY, eOnlyVariants.get(i), BPPostprocessReplay.getResult(eOnlyPostResults, i));
-            putVariant(row, SinBPDistortionComparison.METHOD_E2, e2Variants.get(i), BPPostprocessReplay.getResult(e2PostResults, i));
-            putVariant(row, SinBPDistortionComparison.METHOD_LOCAL_A, localAVariants.get(i), BPPostprocessReplay.getResult(localAPostResults, i));
-
-            double m3A = doubleAt(recM3_A, i, 0.0);
-            double m3Hr = doubleAt(recM3_HR, i, 0.0);
-            double m3Mean = doubleAt(recM3_Mean, i, 0.0);
-            double m3Sbp = doubleAt(recM3_SBP, i, 0.0);
-            double m3Dbp = doubleAt(recM3_DBP, i, 0.0);
-            double m3AUsed = doubleAt(recM3_A_Used, i, m3A);
-            double m3HrUsed = doubleAt(recM3_HR_Used, i, m3Hr);
-            double m3MeanUsed = doubleAt(recM3_Mean_Used, i, m3Mean);
-            double m3SinPhi = doubleAt(recM3_SinPhi, i, 0.0);
-            double m3CosPhi = doubleAt(recM3_CosPhi, i, 1.0);
-            double m3SinPhiUsed = doubleAt(recM3_SinPhi_Used, i, m3SinPhi);
-            double m3CosPhiUsed = doubleAt(recM3_CosPhi_Used, i, m3CosPhi);
-            double m3SbpRaw = doubleAt(recM3_SBP_Raw, i, 0.0);
-            double m3DbpRaw = doubleAt(recM3_DBP_Raw, i, 0.0);
-            double[] m3Features = new double[] {m3AUsed, m3HrUsed, m3MeanUsed, m3SinPhiUsed, m3CosPhiUsed};
-            putCoreBp(row, "M3", m3Sbp, m3Dbp, m3SbpRaw, m3DbpRaw, BPPostprocessReplay.getResult(m3PostResults, i));
-            row.put("M3_A", m3A)
-                    .put("M3_A_used", m3AUsed)
-                    .put("M3_HR", m3Hr)
-                    .put("M3_HR_used", m3HrUsed)
-                    .put("M3_Mean", m3Mean)
-                    .put("M3_Mean_used", m3MeanUsed)
-                    .put("M3_Phi", doubleAt(recM3_Phi, i, 0.0))
-                    .put("M3_sinPhi", m3SinPhi)
-                    .put("M3_sinPhi_used", m3SinPhiUsed)
-                    .put("M3_cosPhi", m3CosPhi)
-                    .put("M3_cosPhi_used", m3CosPhiUsed)
-                    .put("M3_beat_range", doubleAt(recM3_BeatRange, i, 0.0))
-                    .put("M3_beat_std", doubleAt(recM3_BeatStd, i, 0.0))
-                    .put("M3_fit_rmse", doubleAt(recM3_FitRMSE, i, 0.0))
-                    .put("M3_systole_ratio", doubleAt(recM3_SystoleRatio, i, 0.0))
-                    .put("M3_diastole_ratio", doubleAt(recM3_DiastoleRatio, i, 0.0));
-            putTerms(row, "M3_SBP_term_", new String[] {"intercept", "A", "HR", "Mean", "sinPhi", "cosPhi"},
-                    CsvFormatUtils.computeLinearTerms(m3SbpCoefficients[0], Arrays.copyOfRange(m3SbpCoefficients, 1, m3SbpCoefficients.length), m3Features));
-            putTerms(row, "M3_DBP_term_", new String[] {"intercept", "A", "HR", "Mean", "sinPhi", "cosPhi"},
-                    CsvFormatUtils.computeLinearTerms(m3DbpCoefficients[0], Arrays.copyOfRange(m3DbpCoefficients, 1, m3DbpCoefficients.length), m3Features));
-
-            rows.add(row);
-        }
-
-        return RealtimeBaselineReplay.compute(ctx, rows);
-    }
-
-    private List<BPPostProcessor.Result> buildVariantPostResults(List<SinBPDistortionComparison.VariantResult> variants) {
-        List<Double> sbp = new ArrayList<>(variants.size());
-        List<Double> dbp = new ArrayList<>(variants.size());
-        List<Integer> valid = new ArrayList<>(variants.size());
-        List<String> reject = new ArrayList<>(variants.size());
-        for (SinBPDistortionComparison.VariantResult variant : variants) {
-            sbp.add(variant.sbp);
-            dbp.add(variant.dbp);
-            valid.add(variant.outputValid);
-            reject.add(variant.rejectReason);
-        }
-        return BPPostprocessReplay.buildSeries(BPPostProcessor.Method.SIN_BP_D, variants.size(), sbp, dbp, valid, reject);
-    }
-
-    private static void putCoreBp(
-            RealtimeBaselineReplay.Row row,
-            String prefix,
-            double sbp,
-            double dbp,
-            double sbpRaw,
-            double dbpRaw,
-            BPPostProcessor.Result postResult) {
-        row.put(prefix + "_SBP", sbp)
-                .put(prefix + "_DBP", dbp)
-                .put(prefix + "_SBP_process", sbp)
-                .put(prefix + "_DBP_process", dbp)
-                .put(prefix + "_SBP_raw", sbpRaw)
-                .put(prefix + "_DBP_raw", dbpRaw)
-                .put(prefix + "_MAP_raw", postResult.mapRaw)
-                .put(prefix + "_PP_raw", postResult.ppRaw)
-                .put(prefix + "_MAP_smoothed", postResult.mapSmoothed)
-                .put(prefix + "_PP_smoothed", postResult.ppSmoothed)
-                .put(prefix + "_MAP_calibrated", postResult.mapCalibrated)
-                .put(prefix + "_PP_calibrated", postResult.ppCalibrated)
-                .put(prefix + "_SBP_smoothed", postResult.sbpSmoothed)
-                .put(prefix + "_DBP_smoothed", postResult.dbpSmoothed)
-                .put(prefix + "_SBP_calibrated", postResult.sbpCalibrated)
-                .put(prefix + "_DBP_calibrated", postResult.dbpCalibrated);
-    }
-
-    private static void putVariant(
-            RealtimeBaselineReplay.Row row,
-            String prefix,
-            SinBPDistortionComparison.VariantResult variant,
-            BPPostProcessor.Result postResult) {
-        putCoreBp(row, prefix, variant.sbp, variant.dbp, variant.rawSbp, variant.rawDbp, postResult);
-        row.put(prefix + "_SBP_base", variant.baseSbp)
-                .put(prefix + "_DBP_base", variant.baseDbp)
-                .put(prefix + "_SBP_correction", variant.sbpCorrection)
-                .put(prefix + "_DBP_correction", variant.dbpCorrection)
-                .put(prefix + "_A_used", variant.amplitudeUsed)
-                .put(prefix + "_E_used", variant.distortionUsed)
-                .put(prefix + "_Stiffness_used", variant.stiffnessUsed);
-        putTerms(row, prefix + "_SBP_term_", variant.featureLabels, variant.sbpTerms);
-        putTerms(row, prefix + "_DBP_term_", variant.featureLabels, variant.dbpTerms);
-    }
-
-    private static void putTerms(
-            RealtimeBaselineReplay.Row row,
-            String prefix,
-            String[] labels,
-            double[] terms) {
-        for (int i = 0; i < labels.length && i < terms.length; i++) {
-            row.put(prefix + labels[i], terms[i]);
-        }
-    }
-
-    private static double doubleAt(List<Double> values, int index, double fallback) {
-        if (values == null || index < 0 || index >= values.size()) {
-            return fallback;
-        }
-        Double value = values.get(index);
-        return value != null && Double.isFinite(value) ? value : fallback;
-    }
-
-    private static int intAt(List<Integer> values, int index, int fallback) {
-        if (values == null || index < 0 || index >= values.size()) {
-            return fallback;
-        }
-        Integer value = values.get(index);
-        return value == null ? fallback : value;
-    }
-
-    private static String stringAt(List<String> values, int index, String fallback) {
-        if (values == null || index < 0 || index >= values.size()) {
-            return fallback;
-        }
-        String value = values.get(index);
-        return value == null ? fallback : value;
-    }
-
-    private void saveTrainingDataToCsvInternal(String name, boolean isMode1, boolean showToast) {
-        synchronized (trainingCsvSaveLock) {
-        File downloadFolder = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-        File csvFile = new File(downloadFolder, name + "_Training_Data.csv");
-        double[] m1MapCoefficients = RealtimeMapPpModels.getRtbpMapCoefficients();
-        double[] m1PpCoefficients = RealtimeMapPpModels.getRtbpPpCoefficients();
-        double[] m1SbpCoefficients = RealtimeBP.getSbpCoefficients();
-        double[] m1DbpCoefficients = RealtimeBP.getDbpCoefficients();
-        double[] m2MapCoefficients = RealtimeMapPpModels.getSinBpDCombinedMapCoefficients();
-        double[] m2PpCoefficients = RealtimeMapPpModels.getSinBpDCombinedPpCoefficients();
-        double[] m2SbpCoefficients = SinBPDistortion.getSbpCoefficients();
-        double[] m2DbpCoefficients = SinBPDistortion.getDbpCoefficients();
-        double[] m2SbpBaseCoefficients = SinBPDistortion.getSbpBaseCoefficients();
-        double[] m2DbpBaseCoefficients = SinBPDistortion.getDbpBaseCoefficients();
-        double[] m2SbpCorrectionCoefficients = SinBPDistortion.getSbpCorrectionCoefficients();
-        double[] m2DbpCorrectionCoefficients = SinBPDistortion.getDbpCorrectionCoefficients();
-        double[] m3MapCoefficients = RealtimeMapPpModels.getSinBpMMapCoefficients();
-        double[] m3PpCoefficients = RealtimeMapPpModels.getSinBpMPpCoefficients();
-        double[] m3SbpCoefficients = SinBPModel.getSbpCoefficients();
-        double[] m3DbpCoefficients = SinBPModel.getDbpCoefficients();
-        List<BPPostProcessor.Result> m1PostResults = BPPostprocessReplay.buildSeries(
-                BPPostProcessor.Method.RTBP,
-                recTrainingTs.size(),
-                recM1_SBP,
-                recM1_DBP,
-                recM1_OutputValid,
-                recM1_RejectReason);
-        List<BPPostProcessor.Result> m2PostResults = BPPostprocessReplay.buildSeries(
-                BPPostProcessor.Method.SIN_BP_D,
-                recTrainingTs.size(),
-                recM2_SBP,
-                recM2_DBP,
-                recM2_OutputValid,
-                recM2_RejectReason);
-        List<BPPostProcessor.Result> m3PostResults = BPPostprocessReplay.buildSeries(
-                BPPostProcessor.Method.SIN_BP_M,
-                recTrainingTs.size(),
-                recM3_SBP,
-                recM3_DBP,
-                recM3_OutputValid,
-                recM3_RejectReason);
-        double[] m1PostCoefficients = BPPostProcessor.getCalibrationCoefficients(BPPostProcessor.Method.RTBP);
-        double[] m2PostCoefficients = BPPostProcessor.getCalibrationCoefficients(BPPostProcessor.Method.SIN_BP_D);
-        double[] m3PostCoefficients = BPPostProcessor.getCalibrationCoefficients(BPPostProcessor.Method.SIN_BP_M);
-        BPPostProcessor eOnlyPostProcessor = new BPPostProcessor(BPPostProcessor.Method.SIN_BP_D);
-        BPPostProcessor e2PostProcessor = new BPPostProcessor(BPPostProcessor.Method.SIN_BP_D);
-        BPPostProcessor localAPostProcessor = new BPPostProcessor(BPPostProcessor.Method.SIN_BP_D);
-        RealtimeBaselineReplay.ResultSet baselineResults = buildRealtimeBaselineResults(
-                m1PostResults,
-                m2PostResults,
-                m3PostResults,
-                m1SbpCoefficients,
-                m1DbpCoefficients,
-                m2SbpCoefficients,
-                m2DbpCoefficients,
-                m3SbpCoefficients,
-                m3DbpCoefficients);
-
-        // 学習用データが空でも、解析パイプラインが欠損ではなく空セッションと判断できるよう
-        // ヘッダだけは必ず保存しておく。
-        if (recTrainingTs.isEmpty()) {
-            if (showToast) {
-                ui.post(() ->
-                        Toast.makeText(ctx, "学習用データは空ですがヘッダ付きで保存します", Toast.LENGTH_SHORT).show()
-                );
-            }
-        }
-
-        StringBuilder csvContent = new StringBuilder();
-        csvContent.append("session_id, subject_id, session_number, mode, beat_index, timestamp, timestamp_ms, wall_time_iso, 経過時間_秒, app_version, coefficient_version, ISO, exposure_time_ns, white_balance_mode, focus_distance, f_number, aperture, sensor_sensitivity, color_temperature, fps, is_valid_beat, artifact_flag, ref_SBP, ref_DBP, ")
-                .append("M1_A, M1_HR, M1_V2P_relTTP, M1_P2V_relTTP, M1_SBP, M1_DBP, M1_SBP_process, M1_DBP_process, ")
-                .append("M1_IBI_input_ms, M1_IBI_smoothed_ms, M1_used_smoothed_ibi, M1_A_used, M1_HR_used, M1_V2P_relTTP_used, M1_P2V_relTTP_used, M1_SBP_raw, M1_DBP_raw, M1_clamp_applied, M1_feature_clamp_applied, M1_output_valid, M1_feature_clamp_reason, M1_reject_reason, M1_MAP_raw, M1_PP_raw, M1_MAP_smoothed, M1_PP_smoothed, M1_MAP_calibrated, M1_PP_calibrated, M1_SBP_smoothed, M1_DBP_smoothed, M1_SBP_calibrated, M1_DBP_calibrated, M1_postprocess_applied, M1_POST_map_a, M1_POST_map_b, M1_POST_pp_a, M1_POST_pp_b, M1_POST_alpha_map, M1_POST_alpha_pp, ")
-                .append("M1_SBP_C0, M1_SBP_C1, M1_SBP_C2, M1_SBP_C3, M1_SBP_C4, M1_DBP_D0, M1_DBP_D1, M1_DBP_D2, M1_DBP_D3, M1_DBP_D4, ")
-                .append("M1_SBP_term_intercept, M1_SBP_term_A, M1_SBP_term_HR, M1_SBP_term_V2P_relTTP, M1_SBP_term_P2V_relTTP, ")
-                .append("M1_DBP_term_intercept, M1_DBP_term_A, M1_DBP_term_HR, M1_DBP_term_V2P_relTTP, M1_DBP_term_P2V_relTTP, ")
-                .append("M1_MAP_coef_intercept, M1_MAP_coef_A, M1_MAP_coef_HR, M1_MAP_coef_V2P_relTTP, M1_MAP_coef_P2V_relTTP, ")
-                .append("M1_PP_coef_intercept, M1_PP_coef_A, M1_PP_coef_HR, M1_PP_coef_V2P_relTTP, M1_PP_coef_P2V_relTTP, ")
-                .append("M1_MAP_term_intercept, M1_MAP_term_A, M1_MAP_term_HR, M1_MAP_term_V2P_relTTP, M1_MAP_term_P2V_relTTP, ")
-                .append("M1_PP_term_intercept, M1_PP_term_A, M1_PP_term_HR, M1_PP_term_V2P_relTTP, M1_PP_term_P2V_relTTP, ")
-                .append("M2_A, M2_HR, M2_V2P_relTTP, M2_P2V_relTTP, M2_E, M2_Stiffness, M2_SBP, M2_DBP, M2_SBP_process, M2_DBP_process, ")
-                .append("M2_Mean, M2_Phi, M2_sinPhi, M2_cosPhi, M2_fit_a, M2_fit_b, M2_IBI_current_ms, M2_IBI_smoothed_ms, M2_used_smoothed_ibi, ")
-                .append("M2_A_used, M2_HR_used, M2_V2P_relTTP_used, M2_P2V_relTTP_used, M2_E_used, M2_Stiffness_used, ")
-                .append("M2_beat_sample_count, M2_beat_min, M2_beat_max, M2_beat_range, M2_beat_std, M2_systole_ratio, M2_diastole_ratio, ")
-                .append("M2_SBP_raw, M2_DBP_raw, M2_SBP_base, M2_DBP_base, M2_SBP_correction, M2_DBP_correction, M2_SBP_attempt_final, M2_DBP_attempt_final, M2_constraint_applied, M2_clamp_applied, M2_feature_clamp_applied, M2_output_valid, M2_feature_clamp_reason, M2_reject_reason, M2_MAP_raw, M2_PP_raw, M2_MAP_smoothed, M2_PP_smoothed, M2_MAP_calibrated, M2_PP_calibrated, M2_SBP_smoothed, M2_DBP_smoothed, M2_SBP_calibrated, M2_DBP_calibrated, M2_postprocess_applied, M2_POST_map_a, M2_POST_map_b, M2_POST_pp_a, M2_POST_pp_b, M2_POST_alpha_map, M2_POST_alpha_pp, ")
-                .append("M2_SBP_ALPHA0, M2_SBP_ALPHA1, M2_SBP_ALPHA2, M2_SBP_ALPHA3, M2_SBP_ALPHA4, M2_SBP_ALPHA5, ")
-                .append("M2_DBP_BETA0, M2_DBP_BETA1, M2_DBP_BETA2, M2_DBP_BETA3, M2_DBP_BETA4, M2_DBP_BETA5, ")
-                .append("M2_SBP_BASE_C0, M2_SBP_BASE_C1, M2_SBP_BASE_C2, M2_SBP_BASE_C3, M2_SBP_BASE_C4, ")
-                .append("M2_DBP_BASE_D0, M2_DBP_BASE_D1, M2_DBP_BASE_D2, M2_DBP_BASE_D3, M2_DBP_BASE_D4, ")
-                .append("M2_SBP_CORR_G0, M2_SBP_CORR_G1, ")
-                .append("M2_DBP_CORR_H0, M2_DBP_CORR_H1, ")
-                .append("M2_SBP_term_intercept, M2_SBP_term_A, M2_SBP_term_HR, M2_SBP_term_V2P_relTTP, M2_SBP_term_P2V_relTTP, M2_SBP_term_E, ")
-                .append("M2_DBP_term_intercept, M2_DBP_term_A, M2_DBP_term_HR, M2_DBP_term_V2P_relTTP, M2_DBP_term_P2V_relTTP, M2_DBP_term_E, ")
-                .append("M2_MAP_coef_intercept, M2_MAP_coef_A, M2_MAP_coef_HR, M2_MAP_coef_V2P_relTTP, M2_MAP_coef_P2V_relTTP, M2_MAP_coef_E, ")
-                .append("M2_PP_coef_intercept, M2_PP_coef_A, M2_PP_coef_HR, M2_PP_coef_V2P_relTTP, M2_PP_coef_P2V_relTTP, M2_PP_coef_E, ")
-                .append("M2_MAP_term_intercept, M2_MAP_term_A, M2_MAP_term_HR, M2_MAP_term_V2P_relTTP, M2_MAP_term_P2V_relTTP, M2_MAP_term_E, ")
-                .append("M2_PP_term_intercept, M2_PP_term_A, M2_PP_term_HR, M2_PP_term_V2P_relTTP, M2_PP_term_P2V_relTTP, M2_PP_term_E, ");
-        CsvFormatUtils.appendVariantHeader(csvContent, SinBPDistortionComparison.METHOD_E_ONLY, SinBPDistortionComparison.E_ONLY_LABELS);
-        csvContent.append(", ");
-        CsvFormatUtils.appendVariantHeader(csvContent, SinBPDistortionComparison.METHOD_E2, SinBPDistortionComparison.E2_LABELS);
-        csvContent.append(", ");
-        CsvFormatUtils.appendVariantHeader(csvContent, SinBPDistortionComparison.METHOD_LOCAL_A, SinBPDistortionComparison.LOCAL_A_LABELS);
-        csvContent.append(", ")
-                .append("M3_A, M3_HR, M3_Mean, M3_Phi, M3_SBP, M3_DBP, M3_SBP_process, M3_DBP_process, ")
-                .append("M3_sinPhi, M3_cosPhi, M3_fit_a, M3_fit_b, M3_fit_rmse, M3_IBI_current_ms, M3_IBI_smoothed_ms, M3_used_smoothed_ibi, ")
-                .append("M3_A_used, M3_HR_used, M3_Mean_used, M3_sinPhi_used, M3_cosPhi_used, ")
-                .append("M3_beat_sample_count, M3_beat_min, M3_beat_max, M3_beat_range, M3_beat_std, M3_systole_ratio, M3_diastole_ratio, ")
-                .append("M3_SBP_raw, M3_DBP_raw, M3_SBP_attempt_final, M3_DBP_attempt_final, M3_constraint_applied, M3_clamp_applied, M3_feature_clamp_applied, M3_output_valid, M3_feature_clamp_reason, M3_reject_reason, M3_MAP_raw, M3_PP_raw, M3_MAP_smoothed, M3_PP_smoothed, M3_MAP_calibrated, M3_PP_calibrated, M3_SBP_smoothed, M3_DBP_smoothed, M3_SBP_calibrated, M3_DBP_calibrated, M3_postprocess_applied, M3_POST_map_a, M3_POST_map_b, M3_POST_pp_a, M3_POST_pp_b, M3_POST_alpha_map, M3_POST_alpha_pp, ")
-                .append("M3_SBP_ALPHA0, M3_SBP_ALPHA1, M3_SBP_ALPHA2, M3_SBP_ALPHA3, M3_SBP_ALPHA4, M3_SBP_ALPHA5, ")
-                .append("M3_DBP_BETA0, M3_DBP_BETA1, M3_DBP_BETA2, M3_DBP_BETA3, M3_DBP_BETA4, M3_DBP_BETA5, ")
-                .append("M3_SBP_term_intercept, M3_SBP_term_A, M3_SBP_term_HR, M3_SBP_term_Mean, M3_SBP_term_sinPhi, M3_SBP_term_cosPhi, ")
-                .append("M3_DBP_term_intercept, M3_DBP_term_A, M3_DBP_term_HR, M3_DBP_term_Mean, M3_DBP_term_sinPhi, M3_DBP_term_cosPhi, ")
-                .append("M3_MAP_coef_intercept, M3_MAP_coef_A, M3_MAP_coef_HR, M3_MAP_coef_Mean, M3_MAP_coef_sinPhi, M3_MAP_coef_cosPhi, ")
-                .append("M3_PP_coef_intercept, M3_PP_coef_A, M3_PP_coef_HR, M3_PP_coef_Mean, M3_PP_coef_sinPhi, M3_PP_coef_cosPhi, ")
-                .append("M3_MAP_term_intercept, M3_MAP_term_A, M3_MAP_term_HR, M3_MAP_term_Mean, M3_MAP_term_sinPhi, M3_MAP_term_cosPhi, ")
-                .append("M3_PP_term_intercept, M3_PP_term_A, M3_PP_term_HR, M3_PP_term_Mean, M3_PP_term_sinPhi, M3_PP_term_cosPhi, ");
-        RealtimeBaselineReplay.appendHeader(csvContent);
-        csvContent.append(", contact_area_median, touch_pressure_median, Y_mean_median, U_mean_median, V_mean_median, phase, imu_vib_rms_on_median, imu_resonance_hz_on_median, vib_duty_in_beat\n");
-
-        // 記録データを CSV に書き出し
-        int maxSize = recTrainingTs.size();
-        for (int i = 0; i < maxSize; i++) {
-            // 開始時点からの経過時間（秒）を計算
-            double elapsedSeconds = (recordingStartTime > 0) ? 
-                (recTrainingTs.get(i) - recordingStartTime) / 1000.0 : 0.0;
-            long timestampMs = recTrainingTs.get(i);
-            String wallTimeIso = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", Locale.getDefault())
-                    .format(new Date(timestampMs));
-            double m1A = i < recM1_A.size() ? recM1_A.get(i) : 0.0;
-            double m1Hr = i < recM1_HR.size() ? recM1_HR.get(i) : 0.0;
-            double m1V2p = i < recM1_V2P_relTTP.size() ? recM1_V2P_relTTP.get(i) : 0.0;
-            double m1P2v = i < recM1_P2V_relTTP.size() ? recM1_P2V_relTTP.get(i) : 0.0;
-            double m1Sbp = i < recM1_SBP.size() ? recM1_SBP.get(i) : 0.0;
-            double m1Dbp = i < recM1_DBP.size() ? recM1_DBP.get(i) : 0.0;
-            double m1IbiInput = i < recM1_IbiInput.size() ? recM1_IbiInput.get(i) : 0.0;
-            double m1SmoothedIbi = i < recM1_SmoothedIbi.size() ? recM1_SmoothedIbi.get(i) : 0.0;
-            int m1UsedSmoothedIbi = i < recM1_UsedSmoothedIbi.size() ? recM1_UsedSmoothedIbi.get(i) : 0;
-            double m1AUsed = i < recM1_A_Used.size() ? recM1_A_Used.get(i) : m1A;
-            double m1HrUsed = i < recM1_HR_Used.size() ? recM1_HR_Used.get(i) : m1Hr;
-            double m1V2pUsed = i < recM1_V2P_relTTP_Used.size() ? recM1_V2P_relTTP_Used.get(i) : m1V2p;
-            double m1P2vUsed = i < recM1_P2V_relTTP_Used.size() ? recM1_P2V_relTTP_Used.get(i) : m1P2v;
-            double m1SbpRaw = i < recM1_SBP_Raw.size() ? recM1_SBP_Raw.get(i) : 0.0;
-            double m1DbpRaw = i < recM1_DBP_Raw.size() ? recM1_DBP_Raw.get(i) : 0.0;
-            int m1ClampApplied = i < recM1_ClampApplied.size() ? recM1_ClampApplied.get(i) : 0;
-            int m1FeatureClampApplied = i < recM1_FeatureClampApplied.size() ? recM1_FeatureClampApplied.get(i) : 0;
-            int m1OutputValid = i < recM1_OutputValid.size() ? recM1_OutputValid.get(i) : 0;
-            String m1FeatureClampReason = i < recM1_FeatureClampReason.size() ? recM1_FeatureClampReason.get(i) : "missing";
-            String m1RejectReason = i < recM1_RejectReason.size() ? recM1_RejectReason.get(i) : "missing";
-            double[] m1Features = new double[] { m1AUsed, m1HrUsed, m1V2pUsed, m1P2vUsed };
-            double[] m1MapTerms = CsvFormatUtils.computeLinearTerms(m1MapCoefficients[0], Arrays.copyOfRange(m1MapCoefficients, 1, m1MapCoefficients.length), m1Features);
-            double[] m1PpTerms = CsvFormatUtils.computeLinearTerms(m1PpCoefficients[0], Arrays.copyOfRange(m1PpCoefficients, 1, m1PpCoefficients.length), m1Features);
-            double[] m1SbpTerms = CsvFormatUtils.computeLinearTerms(m1SbpCoefficients[0], Arrays.copyOfRange(m1SbpCoefficients, 1, m1SbpCoefficients.length), m1Features);
-            double[] m1DbpTerms = CsvFormatUtils.computeLinearTerms(m1DbpCoefficients[0], Arrays.copyOfRange(m1DbpCoefficients, 1, m1DbpCoefficients.length), m1Features);
-            BPPostProcessor.Result m1PostResult = BPPostprocessReplay.getResult(m1PostResults, i);
-
-            double m2A = i < recM2_A.size() ? recM2_A.get(i) : 0.0;
-            double m2Hr = i < recM2_HR.size() ? recM2_HR.get(i) : 0.0;
-            double m2V2p = i < recM2_V2P_relTTP.size() ? recM2_V2P_relTTP.get(i) : 0.0;
-            double m2P2v = i < recM2_P2V_relTTP.size() ? recM2_P2V_relTTP.get(i) : 0.0;
-            double m2E = i < recM2_E.size() ? recM2_E.get(i) : 0.0;
-            double m2Stiffness = i < recM2_Stiffness.size() ? recM2_Stiffness.get(i) : 0.0;
-            double m2Sbp = i < recM2_SBP.size() ? recM2_SBP.get(i) : 0.0;
-            double m2Dbp = i < recM2_DBP.size() ? recM2_DBP.get(i) : 0.0;
-            double m2Mean = i < recM2_Mean.size() ? recM2_Mean.get(i) : 0.0;
-            double m2Phi = i < recM2_Phi.size() ? recM2_Phi.get(i) : 0.0;
-            double m2SinPhi = i < recM2_SinPhi.size() ? recM2_SinPhi.get(i) : 0.0;
-            double m2CosPhi = i < recM2_CosPhi.size() ? recM2_CosPhi.get(i) : 1.0;
-            double m2FitA = i < recM2_FitA.size() ? recM2_FitA.get(i) : 0.0;
-            double m2FitB = i < recM2_FitB.size() ? recM2_FitB.get(i) : 0.0;
-            double m2IbiCurrent = i < recM2_IbiCurrent.size() ? recM2_IbiCurrent.get(i) : 0.0;
-            double m2SmoothedIbi = i < recM2_SmoothedIbi.size() ? recM2_SmoothedIbi.get(i) : 0.0;
-            int m2UsedSmoothedIbi = i < recM2_UsedSmoothedIbi.size() ? recM2_UsedSmoothedIbi.get(i) : 0;
-            double m2AUsed = i < recM2_A_Used.size() ? recM2_A_Used.get(i) : m2A;
-            double m2HrUsed = i < recM2_HR_Used.size() ? recM2_HR_Used.get(i) : m2Hr;
-            double m2V2pUsed = i < recM2_V2P_relTTP_Used.size() ? recM2_V2P_relTTP_Used.get(i) : m2V2p;
-            double m2P2vUsed = i < recM2_P2V_relTTP_Used.size() ? recM2_P2V_relTTP_Used.get(i) : m2P2v;
-            double m2EUsed = i < recM2_E_Used.size() ? recM2_E_Used.get(i) : m2E;
-            double m2StiffnessUsed = i < recM2_Stiffness_Used.size() ? recM2_Stiffness_Used.get(i) : m2Stiffness;
-            int m2BeatSampleCount = i < recM2_BeatSampleCount.size() ? recM2_BeatSampleCount.get(i) : 0;
-            double m2BeatMin = i < recM2_BeatMin.size() ? recM2_BeatMin.get(i) : 0.0;
-            double m2BeatMax = i < recM2_BeatMax.size() ? recM2_BeatMax.get(i) : 0.0;
-            double m2BeatRange = i < recM2_BeatRange.size() ? recM2_BeatRange.get(i) : 0.0;
-            double m2BeatStd = i < recM2_BeatStd.size() ? recM2_BeatStd.get(i) : 0.0;
-            double m2SystoleRatio = i < recM2_SystoleRatio.size() ? recM2_SystoleRatio.get(i) : 0.0;
-            double m2DiastoleRatio = i < recM2_DiastoleRatio.size() ? recM2_DiastoleRatio.get(i) : 0.0;
-            double m2SbpRaw = i < recM2_SBP_Raw.size() ? recM2_SBP_Raw.get(i) : 0.0;
-            double m2DbpRaw = i < recM2_DBP_Raw.size() ? recM2_DBP_Raw.get(i) : 0.0;
-            double m2SbpBase = i < recM2_SBP_Base.size() ? recM2_SBP_Base.get(i) : 0.0;
-            double m2DbpBase = i < recM2_DBP_Base.size() ? recM2_DBP_Base.get(i) : 0.0;
-            double m2SbpCorrection = i < recM2_SBP_Correction.size() ? recM2_SBP_Correction.get(i) : 0.0;
-            double m2DbpCorrection = i < recM2_DBP_Correction.size() ? recM2_DBP_Correction.get(i) : 0.0;
-            double m2SbpAttemptFinal = i < recM2_SBP_AttemptFinal.size() ? recM2_SBP_AttemptFinal.get(i) : 0.0;
-            double m2DbpAttemptFinal = i < recM2_DBP_AttemptFinal.size() ? recM2_DBP_AttemptFinal.get(i) : 0.0;
-            int m2ConstraintApplied = i < recM2_ConstraintApplied.size() ? recM2_ConstraintApplied.get(i) : 0;
-            int m2ClampApplied = i < recM2_ClampApplied.size() ? recM2_ClampApplied.get(i) : 0;
-            int m2FeatureClampApplied = i < recM2_FeatureClampApplied.size() ? recM2_FeatureClampApplied.get(i) : 0;
-            int m2OutputValid = i < recM2_OutputValid.size() ? recM2_OutputValid.get(i) : 0;
-            String m2FeatureClampReason = i < recM2_FeatureClampReason.size() ? recM2_FeatureClampReason.get(i) : "missing";
-            String m2RejectReason = i < recM2_RejectReason.size() ? recM2_RejectReason.get(i) : "missing";
-            double[] m2Features = new double[] { m2AUsed, m2HrUsed, m2V2pUsed, m2P2vUsed, m2EUsed };
-            double[] m2MapTerms = CsvFormatUtils.computeLinearTerms(m2MapCoefficients[0], Arrays.copyOfRange(m2MapCoefficients, 1, m2MapCoefficients.length), m2Features);
-            double[] m2PpTerms = CsvFormatUtils.computeLinearTerms(m2PpCoefficients[0], Arrays.copyOfRange(m2PpCoefficients, 1, m2PpCoefficients.length), m2Features);
-            double[] m2SbpTerms = CsvFormatUtils.computeLinearTerms(m2SbpCoefficients[0], Arrays.copyOfRange(m2SbpCoefficients, 1, m2SbpCoefficients.length), m2Features);
-            double[] m2DbpTerms = CsvFormatUtils.computeLinearTerms(m2DbpCoefficients[0], Arrays.copyOfRange(m2DbpCoefficients, 1, m2DbpCoefficients.length), m2Features);
-            BPPostProcessor.Result m2PostResult = BPPostprocessReplay.getResult(m2PostResults, i);
-            SinBPDistortionComparison.VariantResult m2EOnlyVariant =
-                    SinBPDistortionComparison.estimateEOnly(m2A, m2Hr, m2V2p, m2P2v, m2E);
-            SinBPDistortionComparison.VariantResult m2E2Variant =
-                    SinBPDistortionComparison.estimateE2(m2A, m2Hr, m2V2p, m2P2v, m2E);
-            SinBPDistortionComparison.VariantResult m2LocalAVariant =
-                    SinBPDistortionComparison.estimateLocalA(m2BeatRange, m2Hr, m2V2p, m2P2v, m2E);
-            BPPostProcessor.Result m2EOnlyPostResult =
-                    CsvFormatUtils.buildVariantPostprocessResult(eOnlyPostProcessor, m2EOnlyVariant);
-            BPPostProcessor.Result m2E2PostResult =
-                    CsvFormatUtils.buildVariantPostprocessResult(e2PostProcessor, m2E2Variant);
-            BPPostProcessor.Result m2LocalAPostResult =
-                    CsvFormatUtils.buildVariantPostprocessResult(localAPostProcessor, m2LocalAVariant);
-
-            double m3A = i < recM3_A.size() ? recM3_A.get(i) : 0.0;
-            double m3Hr = i < recM3_HR.size() ? recM3_HR.get(i) : 0.0;
-            double m3Mean = i < recM3_Mean.size() ? recM3_Mean.get(i) : 0.0;
-            double m3Phi = i < recM3_Phi.size() ? recM3_Phi.get(i) : 0.0;
-            double m3Sbp = i < recM3_SBP.size() ? recM3_SBP.get(i) : 0.0;
-            double m3Dbp = i < recM3_DBP.size() ? recM3_DBP.get(i) : 0.0;
-            double m3SinPhi = i < recM3_SinPhi.size() ? recM3_SinPhi.get(i) : 0.0;
-            double m3CosPhi = i < recM3_CosPhi.size() ? recM3_CosPhi.get(i) : 1.0;
-            double m3FitA = i < recM3_FitA.size() ? recM3_FitA.get(i) : 0.0;
-            double m3FitB = i < recM3_FitB.size() ? recM3_FitB.get(i) : 0.0;
-            double m3FitRMSE = i < recM3_FitRMSE.size() ? recM3_FitRMSE.get(i) : 0.0;
-            double m3IbiCurrent = i < recM3_IbiCurrent.size() ? recM3_IbiCurrent.get(i) : 0.0;
-            double m3SmoothedIbi = i < recM3_SmoothedIbi.size() ? recM3_SmoothedIbi.get(i) : 0.0;
-            int m3UsedSmoothedIbi = i < recM3_UsedSmoothedIbi.size() ? recM3_UsedSmoothedIbi.get(i) : 0;
-            double m3AUsed = i < recM3_A_Used.size() ? recM3_A_Used.get(i) : m3A;
-            double m3HrUsed = i < recM3_HR_Used.size() ? recM3_HR_Used.get(i) : m3Hr;
-            double m3MeanUsed = i < recM3_Mean_Used.size() ? recM3_Mean_Used.get(i) : m3Mean;
-            double m3SinPhiUsed = i < recM3_SinPhi_Used.size() ? recM3_SinPhi_Used.get(i) : m3SinPhi;
-            double m3CosPhiUsed = i < recM3_CosPhi_Used.size() ? recM3_CosPhi_Used.get(i) : m3CosPhi;
-            int m3BeatSampleCount = i < recM3_BeatSampleCount.size() ? recM3_BeatSampleCount.get(i) : 0;
-            double m3BeatMin = i < recM3_BeatMin.size() ? recM3_BeatMin.get(i) : 0.0;
-            double m3BeatMax = i < recM3_BeatMax.size() ? recM3_BeatMax.get(i) : 0.0;
-            double m3BeatRange = i < recM3_BeatRange.size() ? recM3_BeatRange.get(i) : 0.0;
-            double m3BeatStd = i < recM3_BeatStd.size() ? recM3_BeatStd.get(i) : 0.0;
-            double m3SystoleRatio = i < recM3_SystoleRatio.size() ? recM3_SystoleRatio.get(i) : 0.0;
-            double m3DiastoleRatio = i < recM3_DiastoleRatio.size() ? recM3_DiastoleRatio.get(i) : 0.0;
-            double m3SbpRaw = i < recM3_SBP_Raw.size() ? recM3_SBP_Raw.get(i) : 0.0;
-            double m3DbpRaw = i < recM3_DBP_Raw.size() ? recM3_DBP_Raw.get(i) : 0.0;
-            double m3SbpAttemptFinal = i < recM3_SBP_AttemptFinal.size() ? recM3_SBP_AttemptFinal.get(i) : 0.0;
-            double m3DbpAttemptFinal = i < recM3_DBP_AttemptFinal.size() ? recM3_DBP_AttemptFinal.get(i) : 0.0;
-            int m3ConstraintApplied = i < recM3_ConstraintApplied.size() ? recM3_ConstraintApplied.get(i) : 0;
-            int m3ClampApplied = i < recM3_ClampApplied.size() ? recM3_ClampApplied.get(i) : 0;
-            int m3FeatureClampApplied = i < recM3_FeatureClampApplied.size() ? recM3_FeatureClampApplied.get(i) : 0;
-            int m3OutputValid = i < recM3_OutputValid.size() ? recM3_OutputValid.get(i) : 0;
-            String m3FeatureClampReason = i < recM3_FeatureClampReason.size() ? recM3_FeatureClampReason.get(i) : "missing";
-            String m3RejectReason = i < recM3_RejectReason.size() ? recM3_RejectReason.get(i) : "missing";
-            double[] m3Features = new double[] { m3AUsed, m3HrUsed, m3MeanUsed, m3SinPhiUsed, m3CosPhiUsed };
-            double[] m3MapTerms = CsvFormatUtils.computeLinearTerms(m3MapCoefficients[0], Arrays.copyOfRange(m3MapCoefficients, 1, m3MapCoefficients.length), m3Features);
-            double[] m3PpTerms = CsvFormatUtils.computeLinearTerms(m3PpCoefficients[0], Arrays.copyOfRange(m3PpCoefficients, 1, m3PpCoefficients.length), m3Features);
-            double[] m3SbpTerms = CsvFormatUtils.computeLinearTerms(m3SbpCoefficients[0], Arrays.copyOfRange(m3SbpCoefficients, 1, m3SbpCoefficients.length), m3Features);
-            double[] m3DbpTerms = CsvFormatUtils.computeLinearTerms(m3DbpCoefficients[0], Arrays.copyOfRange(m3DbpCoefficients, 1, m3DbpCoefficients.length), m3Features);
-            BPPostProcessor.Result m3PostResult = BPPostprocessReplay.getResult(m3PostResults, i);
-
-            csvContent.append(sessionId).append(", ")
-                    .append(subjectId).append(", ")
-                    .append(sessionNumber).append(", ")
-                    .append(i < recModeIndex.size() ? recModeIndex.get(i) : activeMode).append(", ")
-                    .append(i < recBeatIndex.size() ? recBeatIndex.get(i) : (i + 1)).append(", ")
-                    .append(timestampMs).append(", ")
-                    .append(timestampMs).append(", ")
-                    .append(wallTimeIso).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.3f", elapsedSeconds)).append(", ")
-                    .append(appVersion).append(", ")
-                    .append(coefficientVersion).append(", ")
-                    .append(i < recIso.size() ? recIso.get(i) : currentISO).append(", ")
-                    .append(i < recExposureTime.size() ? recExposureTime.get(i) : currentExposureTime).append(", ")
-                    .append(i < recWhiteBalanceMode.size() ? recWhiteBalanceMode.get(i) : currentWhiteBalanceMode).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recFocusDistance.size() ? recFocusDistance.get(i) : (double) currentFocusDistance)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recFNumber.size() ? recFNumber.get(i) : (double) currentFNumber)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recAperture.size() ? recAperture.get(i) : (double) currentAperture)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recSensorSensitivity.size() ? recSensorSensitivity.get(i) : (double) currentSensorSensitivity)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recColorTemperature.size() ? recColorTemperature.get(i) : (double) currentColorTemperature)).append(", ")
-                    .append(i < recFps.size() ? recFps.get(i) : DEFAULT_FPS).append(", ")
-                    .append(i < recIsValidBeat.size() ? recIsValidBeat.get(i) : 1).append(", ")
-                    .append(i < recArtifactFlag.size() ? recArtifactFlag.get(i) : 0).append(", ")
-                    .append("").append(", ")  // ref_SBP (連続血圧計の参照値、後で追加)
-                    .append("").append(", ")  // ref_DBP (連続血圧計の参照値、後で追加)
-                    // Method1 (RealTimeBP)
-                    .append(String.format(Locale.getDefault(), "%.4f", m1A)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m1Hr)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m1V2p)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m1P2v)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m1Sbp)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m1Dbp)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m1Sbp)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m1Dbp)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m1IbiInput)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m1SmoothedIbi)).append(", ")
-                    .append(m1UsedSmoothedIbi).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m1AUsed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m1HrUsed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m1V2pUsed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m1P2vUsed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m1SbpRaw)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m1DbpRaw)).append(", ")
-                    .append(m1ClampApplied).append(", ")
-                    .append(m1FeatureClampApplied).append(", ")
-                    .append(m1OutputValid).append(", ")
-                    .append(CsvFormatUtils.sanitizeCsvText(m1FeatureClampReason)).append(", ")
-                    .append(CsvFormatUtils.sanitizeCsvText(m1RejectReason)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m1PostResult.mapRaw)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m1PostResult.ppRaw)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m1PostResult.mapSmoothed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m1PostResult.ppSmoothed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m1PostResult.mapCalibrated)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m1PostResult.ppCalibrated)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m1PostResult.sbpSmoothed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m1PostResult.dbpSmoothed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m1PostResult.sbpCalibrated)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m1PostResult.dbpCalibrated)).append(", ")
-                    .append(m1PostResult.postprocessApplied).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", m1PostCoefficients[0])).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", m1PostCoefficients[1])).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", m1PostCoefficients[2])).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", m1PostCoefficients[3])).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", BPPostProcessor.getAlphaMap())).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", BPPostProcessor.getAlphaPp())).append(", ")
-                    .append(CsvFormatUtils.formatCoefficients(m1SbpCoefficients)).append(", ")
-                    .append(CsvFormatUtils.formatCoefficients(m1DbpCoefficients)).append(", ")
-                    .append(CsvFormatUtils.formatValues(m1SbpTerms)).append(", ")
-                    .append(CsvFormatUtils.formatValues(m1DbpTerms)).append(", ")
-                    .append(CsvFormatUtils.formatCoefficients(m1MapCoefficients)).append(", ")
-                    .append(CsvFormatUtils.formatCoefficients(m1PpCoefficients)).append(", ")
-                    .append(CsvFormatUtils.formatValues(m1MapTerms)).append(", ")
-                    .append(CsvFormatUtils.formatValues(m1PpTerms)).append(", ")
-                    // Method2
-                    .append(String.format(Locale.getDefault(), "%.4f", m2A)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2Hr)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2V2p)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2P2v)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2E)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2Stiffness)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m2Sbp)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m2Dbp)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m2Sbp)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m2Dbp)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2Mean)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2Phi)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2SinPhi)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2CosPhi)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2FitA)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2FitB)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2IbiCurrent)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2SmoothedIbi)).append(", ")
-                    .append(m2UsedSmoothedIbi).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2AUsed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2HrUsed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2V2pUsed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2P2vUsed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2EUsed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2StiffnessUsed)).append(", ")
-                    .append(m2BeatSampleCount).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2BeatMin)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2BeatMax)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2BeatRange)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2BeatStd)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2SystoleRatio)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2DiastoleRatio)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m2SbpRaw)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m2DbpRaw)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m2SbpBase)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m2DbpBase)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m2SbpCorrection)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m2DbpCorrection)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m2SbpAttemptFinal)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m2DbpAttemptFinal)).append(", ")
-                    .append(m2ConstraintApplied).append(", ")
-                    .append(m2ClampApplied).append(", ")
-                    .append(m2FeatureClampApplied).append(", ")
-                    .append(m2OutputValid).append(", ")
-                    .append(CsvFormatUtils.sanitizeCsvText(m2FeatureClampReason)).append(", ")
-                    .append(CsvFormatUtils.sanitizeCsvText(m2RejectReason)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2PostResult.mapRaw)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2PostResult.ppRaw)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2PostResult.mapSmoothed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2PostResult.ppSmoothed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2PostResult.mapCalibrated)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m2PostResult.ppCalibrated)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m2PostResult.sbpSmoothed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m2PostResult.dbpSmoothed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m2PostResult.sbpCalibrated)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m2PostResult.dbpCalibrated)).append(", ")
-                    .append(m2PostResult.postprocessApplied).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", m2PostCoefficients[0])).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", m2PostCoefficients[1])).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", m2PostCoefficients[2])).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", m2PostCoefficients[3])).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", BPPostProcessor.getAlphaMap())).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", BPPostProcessor.getAlphaPp())).append(", ")
-                    .append(CsvFormatUtils.formatCoefficients(m2SbpCoefficients)).append(", ")
-                    .append(CsvFormatUtils.formatCoefficients(m2DbpCoefficients)).append(", ")
-                    .append(CsvFormatUtils.formatCoefficients(m2SbpBaseCoefficients)).append(", ")
-                    .append(CsvFormatUtils.formatCoefficients(m2DbpBaseCoefficients)).append(", ")
-                    .append(CsvFormatUtils.formatCoefficients(m2SbpCorrectionCoefficients)).append(", ")
-                    .append(CsvFormatUtils.formatCoefficients(m2DbpCorrectionCoefficients)).append(", ")
-                    .append(CsvFormatUtils.formatValues(m2SbpTerms)).append(", ")
-                    .append(CsvFormatUtils.formatValues(m2DbpTerms)).append(", ")
-                    .append(CsvFormatUtils.formatCoefficients(m2MapCoefficients)).append(", ")
-                    .append(CsvFormatUtils.formatCoefficients(m2PpCoefficients)).append(", ")
-                    .append(CsvFormatUtils.formatValues(m2MapTerms)).append(", ")
-                    .append(CsvFormatUtils.formatValues(m2PpTerms)).append(", ");
-            CsvFormatUtils.appendVariantValues(csvContent, m2EOnlyVariant, m2EOnlyPostResult, m2PostCoefficients);
-            csvContent.append(", ");
-            CsvFormatUtils.appendVariantValues(csvContent, m2E2Variant, m2E2PostResult, m2PostCoefficients);
-            csvContent.append(", ");
-            CsvFormatUtils.appendVariantValues(csvContent, m2LocalAVariant, m2LocalAPostResult, m2PostCoefficients);
-            csvContent.append(", ")
-                    // Method3 (SinBP_M)
-                    .append(String.format(Locale.getDefault(), "%.4f", m3A)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m3Hr)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m3Mean)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m3Phi)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m3Sbp)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m3Dbp)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m3Sbp)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m3Dbp)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m3SinPhi)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m3CosPhi)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m3FitA)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m3FitB)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m3FitRMSE)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m3IbiCurrent)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m3SmoothedIbi)).append(", ")
-                    .append(m3UsedSmoothedIbi).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m3AUsed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m3HrUsed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m3MeanUsed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m3SinPhiUsed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m3CosPhiUsed)).append(", ")
-                    .append(m3BeatSampleCount).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m3BeatMin)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m3BeatMax)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m3BeatRange)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m3BeatStd)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m3SystoleRatio)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m3DiastoleRatio)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m3SbpRaw)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m3DbpRaw)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m3SbpAttemptFinal)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m3DbpAttemptFinal)).append(", ")
-                    .append(m3ConstraintApplied).append(", ")
-                    .append(m3ClampApplied).append(", ")
-                    .append(m3FeatureClampApplied).append(", ")
-                    .append(m3OutputValid).append(", ")
-                    .append(CsvFormatUtils.sanitizeCsvText(m3FeatureClampReason)).append(", ")
-                    .append(CsvFormatUtils.sanitizeCsvText(m3RejectReason)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m3PostResult.mapRaw)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m3PostResult.ppRaw)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m3PostResult.mapSmoothed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m3PostResult.ppSmoothed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m3PostResult.mapCalibrated)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", m3PostResult.ppCalibrated)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m3PostResult.sbpSmoothed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m3PostResult.dbpSmoothed)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m3PostResult.sbpCalibrated)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", m3PostResult.dbpCalibrated)).append(", ")
-                    .append(m3PostResult.postprocessApplied).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", m3PostCoefficients[0])).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", m3PostCoefficients[1])).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", m3PostCoefficients[2])).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", m3PostCoefficients[3])).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", BPPostProcessor.getAlphaMap())).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.6f", BPPostProcessor.getAlphaPp())).append(", ")
-                    .append(CsvFormatUtils.formatCoefficients(m3SbpCoefficients)).append(", ")
-                    .append(CsvFormatUtils.formatCoefficients(m3DbpCoefficients)).append(", ")
-                    .append(CsvFormatUtils.formatValues(m3SbpTerms)).append(", ")
-                    .append(CsvFormatUtils.formatValues(m3DbpTerms)).append(", ")
-                    .append(CsvFormatUtils.formatCoefficients(m3MapCoefficients)).append(", ")
-                    .append(CsvFormatUtils.formatCoefficients(m3PpCoefficients)).append(", ")
-                    .append(CsvFormatUtils.formatValues(m3MapTerms)).append(", ")
-                    .append(CsvFormatUtils.formatValues(m3PpTerms)).append(", ");
-            RealtimeBaselineReplay.appendValues(csvContent, baselineResults, i);
-            csvContent
-                    .append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recBeatMedianContactArea.size() ? recBeatMedianContactArea.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", i < recBeatMedianTouchPressure.size() ? recBeatMedianTouchPressure.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recBeatMedianYMean.size() ? recBeatMedianYMean.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recBeatMedianUMean.size() ? recBeatMedianUMean.get(i) : 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.2f", i < recBeatMedianVMean.size() ? recBeatMedianVMean.get(i) : 0.0)).append(", ")
-                    .append(i < recBeatPhase.size() ? recBeatPhase.get(i) : currentPhase).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", computeImuAccelRmsOnMedianForBeat(i))).append(", ")
-                    // WHY: PSDピーク推定は端末ループへ載せず、IMU_DataからPC側で再計算する。
-                    .append(String.format(Locale.getDefault(), "%.4f", 0.0)).append(", ")
-                    .append(String.format(Locale.getDefault(), "%.4f", computeVibDutyForBeat(i)))
-                    .append("\n");
-        }
-
-        try (FileWriter writer = new FileWriter(csvFile)) {
-            writer.write(csvContent.toString());
-            if (showToast) {
-                ui.post(() ->
-                        Toast.makeText(ctx, "学習用データ 保存完了", Toast.LENGTH_SHORT).show()
-                );
-            }
-        } catch (IOException e) {
-            e.printStackTrace();
-            if (showToast) {
-                ui.post(() ->
-                        Toast.makeText(ctx, "学習用データ 保存失敗", Toast.LENGTH_SHORT).show()
-                );
-            }
-        }
-        
-        // PCにも保存（mode-1の場合）
-        saveToPCIfConnected(name, name + "_Training_Data.csv", csvContent.toString(), isMode1);
-        }
-    }
-
-    public void saveSessionMetaToJson(String name, boolean isMode1, TaskSelection task) {
-        File downloadFolder = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-        File jsonFile = new File(downloadFolder, name + "_meta.json");
+    public synchronized void saveWaveDataToCsv(String name, boolean isMode1) {
         try {
-            JSONObject root = new JSONObject();
-            root.put("session_id", sessionId);
-            root.put("subject_id", subjectId);
-            root.put("session_number", sessionNumber);
-            root.put("mode", activeMode);
-            root.put("recording_start_time_ms", recordingStartTime);
-            root.put("recording_end_time_ms", System.currentTimeMillis());
-            root.put("completed", true);
-            root.put("app_version", appVersion);
-            root.put("coefficient_version", coefficientVersion);
-            root.put(TaskSelection.TASK_TYPE, task.kind.type);
-            root.put(TaskSelection.TASK_TEXT, task.taskText);
-            root.put(TaskSelection.RECOVERY_TEXT, task.recoveryText);
-            root.put("task_source", task.source);
-            root.put("clock", passiveMapPpMode
-                    ? "camera_imageinfo_monotonic_ns"
-                    : "legacy_elapsed_realtime_compatible_monotonic_ns");
-
-            JSONObject device = new JSONObject();
-            device.put("manufacturer", Build.MANUFACTURER);
-            device.put("model", Build.MODEL);
-            device.put("device", Build.DEVICE);
-            device.put("android_sdk", Build.VERSION.SDK_INT);
-            root.put("device", device);
-
-            JSONObject selftest = new JSONObject();
-            selftest.put("forced", forcedPhaseTimelineEnabled);
-            selftest.put("auto_stop", forcedPhaseAutoStop);
-            selftest.put("placement_ms", getActivePlacementDurationMs());
-            selftest.put("rest_ms", getActiveRestDurationMs());
-            selftest.put("cold_ms", getActiveColdDurationMs());
-            selftest.put("recovery_ms", getActiveRecoveryDurationMs());
-            selftest.put("press_ms", getActiveColdDurationMs());
-            selftest.put("release_ms", getActiveRecoveryDurationMs());
-            root.put("selftest", selftest);
-
-            JSONObject vibration = new JSONObject();
-            vibration.put("enabled", true);
-            vibration.put("mode", VibrationBurstController.MODE_CONTINUOUS);
-            vibration.put("off_ms", 0);
-            vibration.put("on_ms", VibrationBurstController.ON_MS);
-            vibration.put("guard_ms", VibrationBurstController.GUARD_MS);
-            vibration.put("amplitude", VibrationBurstController.AMPLITUDE_META);
-            vibration.put("effect", vibrationBurstController.getEffectName());
-            vibration.put("actuator_type_hint", vibrationBurstController.getActuatorTypeHint());
-            vibration.put("active_phases", "rest,cold,recovery");
-            vibration.put("commanded_frequency_hz", JSONObject.NULL);
-            vibration.put("frequency_note", "API 34 createWaveform controls timing/amplitude, not actuator carrier frequency; estimate the observed carrier from IMU.");
-            vibration.put("force_input_measured", false);
-            root.put("vibration", vibration);
-
-            JSONObject fingerPpg = new JSONObject();
-            fingerPpg.put("enabled", passiveMapPpMode);
-            fingerPpg.put("protocol", passiveMapPpMode
-                    ? "front_camera_fingertip_ppg_continuous_vibration"
-                    : "legacy_front_camera_finger_contact");
-            fingerPpg.put("raw_signal", "fingertip_camera_ppg_only");
-            fingerPpg.put("camera_lens", "front");
-            fingerPpg.put("illumination", "screen");
-            fingerPpg.put("chest_scg", "not_available_from_fingertip_only_capture");
-            fingerPpg.put("clock", "camera_imageinfo_timestamp_ns");
-            fingerPpg.put("camera_timestamp_source", cameraTimestampSource);
-            fingerPpg.put("camera_timestamp_available", !"unavailable".equals(cameraTimestampSource));
-            fingerPpg.put("camera_sensor_clock_comparable_to_imu", "realtime".equals(cameraTimestampSource));
-            root.put("finger_ppg", fingerPpg);
-
-            JSONObject imu = new JSONObject();
-            imu.put("file", name + "_IMU_Data.csv");
-            imu.put("role", passiveMapPpMode
-                    ? "active_phone_vibration_response_vse_plus_motion_quality_not_chest_scg"
-                    : "continuous_vibration_response_and_motion");
-            imu.put("sample_rate_hint_hz", imuRecorder.getAccelerometerSampleRateHintHz());
-            imu.put("accelerometer_observed_sample_rate_hint_hz", imuRecorder.getAccelerometerSampleRateHintHz());
-            imu.put("gyroscope_observed_sample_rate_hint_hz", imuRecorder.getGyroscopeSampleRateHintHz());
-            imu.put("sensors", "accel(m/s^2),gyro(rad/s)");
-            imu.put("clock", "sensor_event_timestamp_ns");
-            imu.put("cross_sensor_clock_note", "Use camera/IMU timing and PPG/VSE cross-features only when finger_ppg.camera_sensor_clock_comparable_to_imu is true.");
-            imu.put("accelerometer_name", imuRecorder.getAccelerometerName());
-            imu.put("accelerometer_vendor", imuRecorder.getAccelerometerVendor());
-            imu.put("accelerometer_resolution_m_s2", imuRecorder.getAccelerometerResolution());
-            imu.put("accelerometer_max_range_m_s2", imuRecorder.getAccelerometerMaximumRange());
-            imu.put("accelerometer_min_delay_us", imuRecorder.getAccelerometerMinDelayUs());
-            imu.put("gyroscope_name", imuRecorder.getGyroscopeName());
-            imu.put("gyroscope_vendor", imuRecorder.getGyroscopeVendor());
-            imu.put("gyroscope_resolution_rad_s", imuRecorder.getGyroscopeResolution());
-            imu.put("gyroscope_max_range_rad_s", imuRecorder.getGyroscopeMaximumRange());
-            imu.put("gyroscope_min_delay_us", imuRecorder.getGyroscopeMinDelayUs());
-            root.put("imu", imu);
-
-            JSONObject qualityGate = new JSONObject();
-            qualityGate.put("passed", lastQualityGatePassed);
-            qualityGate.put("amplitude_passed", lastAmplitudeGatePassed);
-            qualityGate.put("exposure_passed", lastExposureGatePassed);
-            qualityGate.put("position_passed", lastPositionGatePassed);
-            qualityGate.put("area_passed", lastAreaGatePassed);
-            qualityGate.put("stable_duration_ms", QUALITY_GATE_STABLE_DURATION_MS);
-            qualityGate.put("ppg_amplitude_threshold", QUALITY_GATE_PPG_AMPLITUDE_THRESHOLD);
-            qualityGate.put("min_y_threshold", QUALITY_GATE_MIN_Y_THRESHOLD);
-            qualityGate.put("max_y_threshold", QUALITY_GATE_MAX_Y_THRESHOLD);
-            qualityGate.put("contact_area_baseline_px2", CONTACT_AREA_BASELINE);
-            qualityGate.put("contact_area_max_px2", CONTACT_AREA_MAX);
-            qualityGate.put("contact_area_full_px2", CONTACT_AREA_FULL);
-            qualityGate.put("contact_area_reference_density", REFERENCE_DENSITY);
-            qualityGate.put("contact_area_device_density", deviceDensity);
-            qualityGate.put("contact_area_percent_basis", "(normalized_in_zone_contact_area - baseline) / (full - baseline)");
-            qualityGate.put("contact_area_basis", "in_zone_contact_area_normalized_to_pixel8_density");
-            qualityGate.put("in_zone_sample_count", IN_ZONE_SAMPLE_COUNT);
-            qualityGate.put("touch_target_tolerance_px", touchTargetTolerancePx);
-            root.put("quality_gate", qualityGate);
-
-            JSONObject colorRecording = new JSONObject();
-            colorRecording.put("format", "YUV_420_888_roi_means");
-            colorRecording.put("note", "中心ROIのYUV平均を保存し、端末ではBT.601 limited-rangeでR/G/B平均へ復元する。解析ではR/G/BとY/Cb/Crを候補として品質選択する。");
-            colorRecording.put("pc_yuv_to_rgb_formula", "C=Y-16; D=U-128; E=V-128; R=clip((298*C+409*E+128)>>8); G=clip((298*C-100*D-208*E+128)>>8); B=clip((298*C+516*D+128)>>8)");
-            colorRecording.put("roi_center_x_ratio", 0.5);
-            colorRecording.put("roi_center_y_ratio", 0.5);
-            colorRecording.put("roi_center_inset_ratio", ROI_CENTER_INSET_RATIO);
-            colorRecording.put("roi_sample_stride", ROI_SAMPLE_STRIDE);
-            colorRecording.put("columns", "Y_mean,U_mean,V_mean,R_mean,G_mean,B_mean");
-            root.put("color_recording", colorRecording);
-            root.put("green_raw", "raw BT.601 limited-range reconstructed G_mean from the center ROI, pre-Logic, no smoothing/normalization");
-
-            JSONObject phases = new JSONObject();
-            JSONObject placementPhase = new JSONObject();
-            placementPhase.put("phase", PHASE_PLACEMENT);
-            placementPhase.put("duration_ms", getActivePlacementDurationMs());
-            placementPhase.put("duration_s", getActivePlacementDurationMs() / 1000.0);
-            phases.put("placement", placementPhase);
-            JSONObject restPhase = new JSONObject();
-            restPhase.put("phase", PHASE_REST);
-            restPhase.put("duration_ms", getActiveRestDurationMs());
-            restPhase.put("duration_s", getActiveRestDurationMs() / 1000.0);
-            phases.put("rest", restPhase);
-            JSONObject coldPhase = new JSONObject();
-            coldPhase.put("phase", PHASE_COLD);
-            coldPhase.put("duration_ms", getActiveColdDurationMs());
-            coldPhase.put("duration_s", getActiveColdDurationMs() / 1000.0);
-            phases.put("cold", coldPhase);
-            JSONObject recoveryPhase = new JSONObject();
-            recoveryPhase.put("phase", PHASE_RECOVERY);
-            recoveryPhase.put("duration_ms", getActiveRecoveryDurationMs());
-            recoveryPhase.put("duration_s", getActiveRecoveryDurationMs() / 1000.0);
-            phases.put("recovery", recoveryPhase);
-            root.put("phases", phases);
-
-            JSONArray phaseTimeline = new JSONArray();
-            for (int phase = PHASE_PLACEMENT; phase <= PHASE_RECOVERY; phase++) {
-                JSONObject phaseObject = new JSONObject();
-                phaseObject.put("phase", phase);
-                phaseObject.put("name", getPhaseName(phase));
-                phaseObject.put("start_time_ms", phaseStartTimesMs[phase]);
-                phaseObject.put("end_time_ms", phaseEndTimesMs[phase]);
-                phaseTimeline.put(phaseObject);
-            }
-            // WHY: phasesはプロトコル構成として保存し、従来の開始/終了時刻配列は解析互換のため別キーで残す。
-            root.put("phase_timeline", phaseTimeline);
-
-            JSONObject geometry = new JSONObject();
-            geometry.put("screen_width_px", screenWidthPx);
-            geometry.put("screen_height_px", screenHeightPx);
-            geometry.put("overlay_width_px", overlayWidthPx);
-            geometry.put("overlay_height_px", overlayHeightPx);
-            geometry.put("camera_hole_center_x_px", cameraHoleCenterX);
-            geometry.put("camera_hole_center_y_px", cameraHoleCenterY);
-            geometry.put("touch_target_center_x_px", touchTargetCenterX);
-            geometry.put("touch_target_center_y_px", touchTargetCenterY);
-            geometry.put("touch_target_top_y_px", touchTargetTopYPx);
-            geometry.put("touch_target_half_width_px", touchTargetHalfWidthPx);
-            geometry.put("touch_target_full_height_px", touchTargetHalfHeightPx);
-            geometry.put("touch_target_shape", "bottom_half_ellipse");
-            geometry.put("camera_to_touch_offset_px", cameraToTouchOffsetPx);
-            root.put("geometry", geometry);
-
-            try (FileWriter writer = new FileWriter(jsonFile)) {
-                writer.write(root.toString(2));
-            }
-            saveToPCIfConnected(name, name + "_meta.json", root.toString(2), isMode1);
-        } catch (Exception e) {
-            Log.e("GreenValueAnalyzer", "meta.json 保存失敗", e);
+            recorded.saveWaveDataToCsv(name, isMode1);
+        } catch (IOException e) {
+            Log.e("GreenValueAnalyzer", "WaveData export failed", e);
         }
+    }
+
+    public synchronized void saveImuDataToCsv(String name, boolean isMode1) {
+        try {
+            recorded.saveImuDataToCsv(name, isMode1, imuRecorder.snapshotSamples());
+        } catch (IOException e) {
+            Log.e("GreenValueAnalyzer", "ImuData export failed", e);
+        }
+    }
+
+    public synchronized void saveTrainingDataToCsv(String name, boolean isMode1) {
+        try {
+            recorded.saveTrainingDataToCsv(name, isMode1, true, snapshotExportState());
+        } catch (IOException e) {
+            Log.e("GreenValueAnalyzer", "TrainingData export failed", e);
+        }
+    }
+
+    private String buildSessionMetadata(String name, TaskSelection task) throws JSONException {
+        JSONObject root = new JSONObject();
+        root.put("session_id", sessionId);
+        root.put("subject_id", subjectId);
+        root.put("session_number", sessionNumber);
+        root.put("mode", activeMode);
+        root.put("recording_start_time_ms", recordingStartTime);
+        root.put("recording_end_time_ms", System.currentTimeMillis());
+        root.put("completed", true);
+        root.put("app_version", appVersion);
+        root.put("coefficient_version", coefficientVersion);
+        root.put(TaskSelection.TASK_TYPE, task.kind.type);
+        root.put(TaskSelection.TASK_TEXT, task.taskText);
+        root.put(TaskSelection.RECOVERY_TEXT, task.recoveryText);
+        root.put("task_source", task.source);
+        root.put("clock", passiveMapPpMode
+                ? "camera_imageinfo_monotonic_ns"
+                : "legacy_elapsed_realtime_compatible_monotonic_ns");
+
+        JSONObject device = new JSONObject();
+        device.put("manufacturer", Build.MANUFACTURER);
+        device.put("model", Build.MODEL);
+        device.put("device", Build.DEVICE);
+        device.put("android_sdk", Build.VERSION.SDK_INT);
+        root.put("device", device);
+
+        JSONObject selftest = new JSONObject();
+        selftest.put("forced", forcedPhaseTimelineEnabled);
+        selftest.put("auto_stop", forcedPhaseAutoStop);
+        selftest.put("placement_ms", getActivePlacementDurationMs());
+        selftest.put("rest_ms", getActiveRestDurationMs());
+        selftest.put("cold_ms", getActiveColdDurationMs());
+        selftest.put("recovery_ms", getActiveRecoveryDurationMs());
+        selftest.put("press_ms", getActiveColdDurationMs());
+        selftest.put("release_ms", getActiveRecoveryDurationMs());
+        root.put("selftest", selftest);
+
+        JSONObject vibration = new JSONObject();
+        vibration.put("enabled", true);
+        vibration.put("mode", VibrationBurstController.MODE_CONTINUOUS);
+        vibration.put("off_ms", 0);
+        vibration.put("on_ms", VibrationBurstController.ON_MS);
+        vibration.put("guard_ms", VibrationBurstController.GUARD_MS);
+        vibration.put("amplitude", VibrationBurstController.AMPLITUDE_META);
+        vibration.put("effect", vibrationBurstController.getEffectName());
+        vibration.put("actuator_type_hint", vibrationBurstController.getActuatorTypeHint());
+        vibration.put("active_phases", "rest,cold,recovery");
+        vibration.put("commanded_frequency_hz", JSONObject.NULL);
+        vibration.put("frequency_note", "API 34 createWaveform controls timing/amplitude, not actuator carrier frequency; estimate the observed carrier from IMU.");
+        vibration.put("force_input_measured", false);
+        root.put("vibration", vibration);
+
+        JSONObject fingerPpg = new JSONObject();
+        fingerPpg.put("enabled", passiveMapPpMode);
+        fingerPpg.put("protocol", passiveMapPpMode
+                ? "front_camera_fingertip_ppg_continuous_vibration"
+                : "legacy_front_camera_finger_contact");
+        fingerPpg.put("raw_signal", "fingertip_camera_ppg_only");
+        fingerPpg.put("camera_lens", "front");
+        fingerPpg.put("illumination", "screen");
+        fingerPpg.put("chest_scg", "not_available_from_fingertip_only_capture");
+        fingerPpg.put("clock", "camera_imageinfo_timestamp_ns");
+        fingerPpg.put("camera_timestamp_source", cameraTimestampSource);
+        fingerPpg.put("camera_timestamp_available", !"unavailable".equals(cameraTimestampSource));
+        fingerPpg.put("camera_sensor_clock_comparable_to_imu", "realtime".equals(cameraTimestampSource));
+        root.put("finger_ppg", fingerPpg);
+
+        JSONObject imu = new JSONObject();
+        imu.put("file", name + "_IMU_Data.csv");
+        imu.put("role", passiveMapPpMode
+                ? "active_phone_vibration_response_vse_plus_motion_quality_not_chest_scg"
+                : "continuous_vibration_response_and_motion");
+        imu.put("sample_rate_hint_hz", imuRecorder.getAccelerometerSampleRateHintHz());
+        imu.put("accelerometer_observed_sample_rate_hint_hz", imuRecorder.getAccelerometerSampleRateHintHz());
+        imu.put("gyroscope_observed_sample_rate_hint_hz", imuRecorder.getGyroscopeSampleRateHintHz());
+        imu.put("sensors", "accel(m/s^2),gyro(rad/s)");
+        imu.put("clock", "sensor_event_timestamp_ns");
+        imu.put("cross_sensor_clock_note", "Use camera/IMU timing and PPG/VSE cross-features only when finger_ppg.camera_sensor_clock_comparable_to_imu is true.");
+        imu.put("accelerometer_name", imuRecorder.getAccelerometerName());
+        imu.put("accelerometer_vendor", imuRecorder.getAccelerometerVendor());
+        imu.put("accelerometer_resolution_m_s2", imuRecorder.getAccelerometerResolution());
+        imu.put("accelerometer_max_range_m_s2", imuRecorder.getAccelerometerMaximumRange());
+        imu.put("accelerometer_min_delay_us", imuRecorder.getAccelerometerMinDelayUs());
+        imu.put("gyroscope_name", imuRecorder.getGyroscopeName());
+        imu.put("gyroscope_vendor", imuRecorder.getGyroscopeVendor());
+        imu.put("gyroscope_resolution_rad_s", imuRecorder.getGyroscopeResolution());
+        imu.put("gyroscope_max_range_rad_s", imuRecorder.getGyroscopeMaximumRange());
+        imu.put("gyroscope_min_delay_us", imuRecorder.getGyroscopeMinDelayUs());
+        root.put("imu", imu);
+
+        JSONObject qualityGate = new JSONObject();
+        qualityGate.put("passed", lastQualityGatePassed);
+        qualityGate.put("amplitude_passed", lastAmplitudeGatePassed);
+        qualityGate.put("exposure_passed", lastExposureGatePassed);
+        qualityGate.put("position_passed", lastPositionGatePassed);
+        qualityGate.put("area_passed", lastAreaGatePassed);
+        qualityGate.put("stable_duration_ms", QUALITY_GATE_STABLE_DURATION_MS);
+        qualityGate.put("ppg_amplitude_threshold", QUALITY_GATE_PPG_AMPLITUDE_THRESHOLD);
+        qualityGate.put("min_y_threshold", QUALITY_GATE_MIN_Y_THRESHOLD);
+        qualityGate.put("max_y_threshold", QUALITY_GATE_MAX_Y_THRESHOLD);
+        qualityGate.put("contact_area_baseline_px2", CONTACT_AREA_BASELINE);
+        qualityGate.put("contact_area_max_px2", CONTACT_AREA_MAX);
+        qualityGate.put("contact_area_full_px2", CONTACT_AREA_FULL);
+        qualityGate.put("contact_area_reference_density", REFERENCE_DENSITY);
+        qualityGate.put("contact_area_device_density", deviceDensity);
+        qualityGate.put("contact_area_percent_basis", "(normalized_in_zone_contact_area - baseline) / (full - baseline)");
+        qualityGate.put("contact_area_basis", "in_zone_contact_area_normalized_to_pixel8_density");
+        qualityGate.put("in_zone_sample_count", IN_ZONE_SAMPLE_COUNT);
+        qualityGate.put("touch_target_tolerance_px", touchTargetTolerancePx);
+        root.put("quality_gate", qualityGate);
+
+        JSONObject colorRecording = new JSONObject();
+        colorRecording.put("format", "YUV_420_888_roi_means");
+        colorRecording.put("note", "中心ROIのYUV平均を保存し、端末ではBT.601 limited-rangeでR/G/B平均へ復元する。解析ではR/G/BとY/Cb/Crを候補として品質選択する。");
+        colorRecording.put("pc_yuv_to_rgb_formula", "C=Y-16; D=U-128; E=V-128; R=clip((298*C+409*E+128)>>8); G=clip((298*C-100*D-208*E+128)>>8); B=clip((298*C+516*D+128)>>8)");
+        colorRecording.put("roi_center_x_ratio", 0.5);
+        colorRecording.put("roi_center_y_ratio", 0.5);
+        colorRecording.put("roi_center_inset_ratio", ROI_CENTER_INSET_RATIO);
+        colorRecording.put("roi_sample_stride", ROI_SAMPLE_STRIDE);
+        colorRecording.put("columns", "Y_mean,U_mean,V_mean,R_mean,G_mean,B_mean");
+        root.put("color_recording", colorRecording);
+        root.put("green_raw", "raw BT.601 limited-range reconstructed G_mean from the center ROI, pre-Logic, no smoothing/normalization");
+
+        JSONObject phases = new JSONObject();
+        JSONObject placementPhase = new JSONObject();
+        placementPhase.put("phase", PHASE_PLACEMENT);
+        placementPhase.put("duration_ms", getActivePlacementDurationMs());
+        placementPhase.put("duration_s", getActivePlacementDurationMs() / 1000.0);
+        phases.put("placement", placementPhase);
+        JSONObject restPhase = new JSONObject();
+        restPhase.put("phase", PHASE_REST);
+        restPhase.put("duration_ms", getActiveRestDurationMs());
+        restPhase.put("duration_s", getActiveRestDurationMs() / 1000.0);
+        phases.put("rest", restPhase);
+        JSONObject coldPhase = new JSONObject();
+        coldPhase.put("phase", PHASE_COLD);
+        coldPhase.put("duration_ms", getActiveColdDurationMs());
+        coldPhase.put("duration_s", getActiveColdDurationMs() / 1000.0);
+        phases.put("cold", coldPhase);
+        JSONObject recoveryPhase = new JSONObject();
+        recoveryPhase.put("phase", PHASE_RECOVERY);
+        recoveryPhase.put("duration_ms", getActiveRecoveryDurationMs());
+        recoveryPhase.put("duration_s", getActiveRecoveryDurationMs() / 1000.0);
+        phases.put("recovery", recoveryPhase);
+        root.put("phases", phases);
+
+        JSONArray phaseTimeline = new JSONArray();
+        for (int phase = PHASE_PLACEMENT; phase <= PHASE_RECOVERY; phase++) {
+            JSONObject phaseObject = new JSONObject();
+            phaseObject.put("phase", phase);
+            phaseObject.put("name", getPhaseName(phase));
+            phaseObject.put("start_time_ms", phaseStartTimesMs[phase]);
+            phaseObject.put("end_time_ms", phaseEndTimesMs[phase]);
+            phaseTimeline.put(phaseObject);
+        }
+        // WHY: phasesはプロトコル構成として保存し、従来の開始/終了時刻配列は解析互換のため別キーで残す。
+        root.put("phase_timeline", phaseTimeline);
+
+        JSONObject geometry = new JSONObject();
+        geometry.put("screen_width_px", screenWidthPx);
+        geometry.put("screen_height_px", screenHeightPx);
+        geometry.put("overlay_width_px", overlayWidthPx);
+        geometry.put("overlay_height_px", overlayHeightPx);
+        geometry.put("camera_hole_center_x_px", cameraHoleCenterX);
+        geometry.put("camera_hole_center_y_px", cameraHoleCenterY);
+        geometry.put("touch_target_center_x_px", touchTargetCenterX);
+        geometry.put("touch_target_center_y_px", touchTargetCenterY);
+        geometry.put("touch_target_top_y_px", touchTargetTopYPx);
+        geometry.put("touch_target_half_width_px", touchTargetHalfWidthPx);
+        geometry.put("touch_target_full_height_px", touchTargetHalfHeightPx);
+        geometry.put("touch_target_shape", "bottom_half_ellipse");
+        geometry.put("camera_to_touch_offset_px", cameraToTouchOffsetPx);
+        root.put("geometry", geometry);
+        return root.toString(2);
     }
 
     private String getPhaseName(int phase) {
@@ -4662,10 +2997,21 @@ public class GreenValueAnalyzer implements LifecycleObserver {
         return logicMap.get(key);
     }
 
+    private synchronized void applyCameraIso(int iso) {
+        if (closed) {
+            return;
+        }
+        updateISO(iso);
+        ((BaseLogic) logicMap.get("Logic1")).updateISO(iso);
+        ((BaseLogic) logicMap.get("Logic2")).updateISO(iso);
+        sinBPDistortion.updateISO(iso);
+        sinBPModel.updateISO(iso);
+    }
+
     /**
      * ISO値を更新し、検出の有効/無効を制御
      */
-    public void updateISO(int iso) {
+    private void updateISO(int iso) {
         this.currentISO = iso;
         boolean shouldEnable = iso >= 300;
         

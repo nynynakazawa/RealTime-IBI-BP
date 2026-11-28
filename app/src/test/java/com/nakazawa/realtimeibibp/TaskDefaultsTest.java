@@ -17,12 +17,11 @@ import java.util.regex.Pattern;
 import static org.junit.Assert.*;
 
 public class TaskDefaultsTest {
-    private static final Path CONTRACT = Paths.get(
-            "/Users/nakazawa/Desktop/Nozawa_Lab/RealTime-IBI&BP/Analysis/measurement/console/contracts/task_defaults.json");
-
     @Test
     public void androidStringsMatchFrozenDefaults() throws Exception {
-        String defaults = new String(Files.readAllBytes(CONTRACT), StandardCharsets.UTF_8);
+        Path contract = Paths.get(System.getProperty("taskDefaultsContract",
+                "../../Analysis/measurement/console/contracts/task_defaults.json"));
+        String defaults = new String(Files.readAllBytes(contract), StandardCharsets.UTF_8);
         Path stringsFile = Paths.get("src/main/res/values/strings.xml");
         NodeList nodes = DocumentBuilderFactory.newInstance().newDocumentBuilder()
                 .parse(stringsFile.toFile()).getElementsByTagName("string");

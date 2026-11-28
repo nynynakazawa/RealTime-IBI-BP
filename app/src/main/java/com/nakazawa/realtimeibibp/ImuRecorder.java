@@ -7,6 +7,7 @@ import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 
@@ -23,7 +24,7 @@ public class ImuRecorder implements SensorEventListener {
         int getCurrentPhaseForImu();
     }
 
-    private static final class Sample {
+    static final class Sample {
         final long tElapsedNs;
         final float accelX;
         final float accelY;
@@ -65,12 +66,12 @@ public class ImuRecorder implements SensorEventListener {
     private final VibrationBurstController vibrationBurstController;
     private final PhaseProvider phaseProvider;
     private final Object lock = new Object();
-    private final List<Sample> samples = new ArrayList<>();
+    private List<Sample> samples = new ArrayList<>();
     private final List<Long> accelerometerTimestampsNs = new ArrayList<>();
     private final List<Long> gyroscopeTimestampsNs = new ArrayList<>();
 
     private HandlerThread sensorThread;
-    private Handler sensorHandler;
+    private volatile Handler sensorHandler;
     private boolean recording = false;
     private long firstSampleNs = 0L;
     private long lastSampleNs = 0L;
@@ -141,7 +142,7 @@ public class ImuRecorder implements SensorEventListener {
     public void start() {
         stop();
         synchronized (lock) {
-            samples.clear();
+            samples = new ArrayList<>();
             accelerometerTimestampsNs.clear();
             gyroscopeTimestampsNs.clear();
             firstSampleNs = 0L;
@@ -199,7 +200,7 @@ public class ImuRecorder implements SensorEventListener {
 
     public void clear() {
         synchronized (lock) {
-            samples.clear();
+            samples = new ArrayList<>();
             accelerometerTimestampsNs.clear();
             gyroscopeTimestampsNs.clear();
             firstSampleNs = 0L;
@@ -216,7 +217,8 @@ public class ImuRecorder implements SensorEventListener {
             return;
         }
         synchronized (lock) {
-            if (!recording) {
+            Handler handler = sensorHandler;
+            if (!recording || handler == null || Looper.myLooper() != handler.getLooper()) {
                 return;
             }
             if (event.sensor.getType() == Sensor.TYPE_ACCELEROMETER) {
@@ -378,13 +380,9 @@ public class ImuRecorder implements SensorEventListener {
         }
     }
 
-    public double computeAccelRmsOnMedian(long startElapsedNs, long endElapsedNs) {
+    static double computeAccelRmsOnMedian(List<Sample> snapshot, long startElapsedNs, long endElapsedNs) {
         if (startElapsedNs <= 0L || endElapsedNs <= startElapsedNs) {
             return 0.0;
-        }
-        List<Sample> snapshot;
-        synchronized (lock) {
-            snapshot = new ArrayList<>(samples);
         }
         List<Double> burstRmsValues = new ArrayList<>();
         int currentBurstId = Integer.MIN_VALUE;
@@ -430,11 +428,14 @@ public class ImuRecorder implements SensorEventListener {
         return (burstRmsValues.get(middle - 1) + burstRmsValues.get(middle)) / 2.0;
     }
 
-    public String buildCsv() {
-        List<Sample> snapshot;
+    List<Sample> snapshotSamples() {
         synchronized (lock) {
-            snapshot = new ArrayList<>(samples);
+            // A stopped buffer can be handed off directly. Start and clear replace it.
+            return recording ? new ArrayList<>(samples) : samples;
         }
+    }
+
+    static String buildCsv(List<Sample> snapshot) {
         StringBuilder csv = new StringBuilder();
         csv.append(CSV_HEADER);
         for (Sample sample : snapshot) {
