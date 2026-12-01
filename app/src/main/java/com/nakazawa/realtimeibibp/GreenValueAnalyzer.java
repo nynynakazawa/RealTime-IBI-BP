@@ -302,6 +302,12 @@ public class GreenValueAnalyzer {
     private long forcedRestDurationMs = REST_PHASE_DURATION_MS;
     private long forcedColdDurationMs = COLD_PHASE_DURATION_MS;
     private long forcedRecoveryDurationMs = RECOVERY_PHASE_DURATION_MS;
+    // Protocol lengths the PC asks for (2026-12). Unlike the forced test timeline they
+    // change only how long rest / task / recovery last; placement keeps its quality gate.
+    static final long MAX_PROTOCOL_PHASE_MS = 3_600_000L;
+    private long protocolRestDurationMs = REST_PHASE_DURATION_MS;
+    private long protocolColdDurationMs = COLD_PHASE_DURATION_MS;
+    private long protocolRecoveryDurationMs = RECOVERY_PHASE_DURATION_MS;
     private boolean forcedPhaseCompletionNotified = false;
     private boolean measurementLockRequested = false;
     private boolean lastQualityGatePassed = false;
@@ -472,20 +478,36 @@ public class GreenValueAnalyzer {
         return Math.max(MIN_PHASE_DURATION_MS, requestedDurationMs);
     }
 
+    /** Rest / task / recovery lengths for the next recording; 0 or less keeps the built-in length. */
+    public synchronized void configureProtocolDurations(long restMs, long coldMs, long recoveryMs) {
+        protocolRestDurationMs = protocolDuration(restMs, REST_PHASE_DURATION_MS);
+        protocolColdDurationMs = protocolDuration(coldMs, COLD_PHASE_DURATION_MS);
+        protocolRecoveryDurationMs = protocolDuration(recoveryMs, RECOVERY_PHASE_DURATION_MS);
+        Log.i(REALTIME_LOG_TAG, String.format(Locale.US, "protocol durations rest=%d task=%d recovery=%d",
+                protocolRestDurationMs, protocolColdDurationMs, protocolRecoveryDurationMs));
+    }
+
+    static long protocolDuration(long requestedMs, long defaultMs) {
+        if (requestedMs <= 0L) {
+            return defaultMs;
+        }
+        return Math.min(MAX_PROTOCOL_PHASE_MS, Math.max(MIN_PHASE_DURATION_MS, requestedMs));
+    }
+
     private long getActivePlacementDurationMs() {
         return forcedPhaseTimelineEnabled ? forcedPlacementDurationMs : QUALITY_GATE_STABLE_DURATION_MS;
     }
 
     private long getActiveRestDurationMs() {
-        return forcedPhaseTimelineEnabled ? forcedRestDurationMs : REST_PHASE_DURATION_MS;
+        return forcedPhaseTimelineEnabled ? forcedRestDurationMs : protocolRestDurationMs;
     }
 
     private long getActiveColdDurationMs() {
-        return forcedPhaseTimelineEnabled ? forcedColdDurationMs : COLD_PHASE_DURATION_MS;
+        return forcedPhaseTimelineEnabled ? forcedColdDurationMs : protocolColdDurationMs;
     }
 
     private long getActiveRecoveryDurationMs() {
-        return forcedPhaseTimelineEnabled ? forcedRecoveryDurationMs : RECOVERY_PHASE_DURATION_MS;
+        return forcedPhaseTimelineEnabled ? forcedRecoveryDurationMs : protocolRecoveryDurationMs;
     }
 
     public synchronized void setTestModeActive(boolean active) { // TEMP: テスト用 後で削除
