@@ -296,6 +296,12 @@ public class GreenValueAnalyzer {
     private final long[] phaseStartTimesMs = new long[] {-1L, -1L, -1L, -1L};
     private final long[] phaseEndTimesMs = new long[] {-1L, -1L, -1L, -1L};
     private long qualityGateStableStartMs = 0L;
+    // Placement gate (2026-12): pulse amplitude over a window that holds a whole beat,
+    // and a short grace so one weak frame does not restart the 10 s countdown.
+    static final long QUALITY_GATE_AMPLITUDE_WINDOW_MS = 1_500L;
+    static final long QUALITY_GATE_GRACE_MS = 1_000L;
+    private final PulseAmplitudeWindow pulseAmplitudeWindow = new PulseAmplitudeWindow(QUALITY_GATE_AMPLITUDE_WINDOW_MS);
+    private long lastQualityPassedMs = 0L;
     private boolean forcedPhaseTimelineEnabled = false;
     private boolean forcedPhaseAutoStop = true;
     private long forcedPlacementDurationMs = QUALITY_GATE_STABLE_DURATION_MS;
@@ -1588,6 +1594,7 @@ public class GreenValueAnalyzer {
             amplitude = Math.max(amplitude, sinBPDistortion.getCurrentRegressionAmplitude());
         }
         amplitude = Math.max(amplitude, Math.abs(greenValue - dcGreen));
+        amplitude = Math.max(amplitude, pulseAmplitudeWindow.add(frameTimestampMs, greenValue));
 
         boolean amplitudePassed = amplitude >= QUALITY_GATE_PPG_AMPLITUDE_THRESHOLD;
         // WHY: 露出判定は画面光の外周ではなく、指が覆う中心ROIのY輝度で見る。暗すぎ/明るすぎを分けて原因表示する。
@@ -1677,7 +1684,11 @@ public class GreenValueAnalyzer {
                         && frameTimestampMs - currentPhaseStartMs >= getActivePlacementDurationMs()) {
                     setCurrentPhase(PHASE_REST, frameTimestampMs);
                 }
-            } else if (qualityPassed) {
+            } else if (qualityPassed || (qualityGateStableStartMs > 0L
+                    && frameTimestampMs - lastQualityPassedMs < QUALITY_GATE_GRACE_MS)) {
+                if (qualityPassed) {
+                    lastQualityPassedMs = frameTimestampMs;
+                }
                 if (qualityGateStableStartMs <= 0L) {
                     qualityGateStableStartMs = frameTimestampMs;
                     if (phaseEvents != null) {
@@ -1823,7 +1834,7 @@ public class GreenValueAnalyzer {
             if (forcedPhaseTimelineEnabled) {
                 return Math.max(0L, getActivePlacementDurationMs() - phaseElapsedMs);
             }
-            if (!qualityPassed || qualityGateStableStartMs <= 0L) {
+            if (qualityGateStableStartMs <= 0L) {  // a weak frame within the grace keeps counting down
                 return getActivePlacementDurationMs();
             }
             return Math.max(0L, getActivePlacementDurationMs() - (frameTimestampMs - qualityGateStableStartMs));
@@ -2493,6 +2504,8 @@ public class GreenValueAnalyzer {
         Arrays.fill(phaseStartTimesMs, -1L);
         Arrays.fill(phaseEndTimesMs, -1L);
         qualityGateStableStartMs = 0L;
+        lastQualityPassedMs = 0L;
+        pulseAmplitudeWindow.clear();
         lastQualityGatePassed = false;
         lastAmplitudeGatePassed = false;
         lastExposureGatePassed = false;
@@ -2905,6 +2918,8 @@ public class GreenValueAnalyzer {
         qualityGate.put("ppg_amplitude_threshold", QUALITY_GATE_PPG_AMPLITUDE_THRESHOLD);
         qualityGate.put("min_y_threshold", QUALITY_GATE_MIN_Y_THRESHOLD);
         qualityGate.put("max_y_threshold", QUALITY_GATE_MAX_Y_THRESHOLD);
+        qualityGate.put("amplitude_window_ms", QUALITY_GATE_AMPLITUDE_WINDOW_MS);
+        qualityGate.put("grace_ms", QUALITY_GATE_GRACE_MS);
         qualityGate.put("contact_area_baseline_px2", CONTACT_AREA_BASELINE);
         qualityGate.put("contact_area_max_px2", CONTACT_AREA_MAX);
         qualityGate.put("contact_area_full_px2", CONTACT_AREA_FULL);
