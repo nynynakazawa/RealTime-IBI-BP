@@ -55,6 +55,8 @@ public class MainActivity extends AppCompatActivity
     public static final String EXTRA_REST_MS = "rest_ms";
     public static final String EXTRA_TASK_MS = "task_ms";
     public static final String EXTRA_RECOVERY_MS = "recovery_ms";
+    // How long placement quality must hold (ms, int). Missing or 0 keeps 10 s.
+    public static final String EXTRA_PLACEMENT_MS = "placement_ms";
     private static final String APP_VERSION = "1.0";
     private static final String COEFFICIENT_VERSION = "2026-04-10-smartphone-baseline-4session";
     private static final String AUTOMATION_LOG_TAG = "RealtimeAutomation";
@@ -1132,6 +1134,7 @@ public class MainActivity extends AppCompatActivity
             prepareSession(baseName, subject, 0, capture.mode);
             analyzer.configureForcedPhaseTimeline(false, true, 0L, 0L, 0L, 0L);
             analyzer.configureProtocolDurations(0L, 0L, 0L);  // manual recordings keep the built-in lengths
+            analyzer.configurePlacementDuration(0L);
             analyzer.startRecording(task, null, null, 0L);
             capture.beginRecording(baseName, capture.mode, false, task);
         }
@@ -1263,6 +1266,7 @@ public class MainActivity extends AppCompatActivity
                 intent.getIntExtra(EXTRA_TEST_REST_MS, 0),
                 intent.getIntExtra(EXTRA_TEST_PRESS_MS, 0),
                 intent.getIntExtra(EXTRA_TEST_RELEASE_MS, 0));
+        analyzer.configurePlacementDuration(intent.getIntExtra(EXTRA_PLACEMENT_MS, 0));
         analyzer.configureProtocolDurations(
                 intent.getIntExtra(EXTRA_REST_MS, 0),
                 intent.getIntExtra(EXTRA_TASK_MS, 0),

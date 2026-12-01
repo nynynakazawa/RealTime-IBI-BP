@@ -311,6 +311,7 @@ public class GreenValueAnalyzer {
     // Protocol lengths the PC asks for (2026-12). Unlike the forced test timeline they
     // change only how long rest / task / recovery last; placement keeps its quality gate.
     static final long MAX_PROTOCOL_PHASE_MS = 3_600_000L;
+    private long protocolPlacementDurationMs = QUALITY_GATE_STABLE_DURATION_MS;
     private long protocolRestDurationMs = REST_PHASE_DURATION_MS;
     private long protocolColdDurationMs = COLD_PHASE_DURATION_MS;
     private long protocolRecoveryDurationMs = RECOVERY_PHASE_DURATION_MS;
@@ -484,6 +485,12 @@ public class GreenValueAnalyzer {
         return Math.max(MIN_PHASE_DURATION_MS, requestedDurationMs);
     }
 
+    /** How long placement quality must hold before rest starts; 0 or less keeps 10 s. */
+    public synchronized void configurePlacementDuration(long placementMs) {
+        protocolPlacementDurationMs = protocolDuration(placementMs, QUALITY_GATE_STABLE_DURATION_MS);
+        Log.i(REALTIME_LOG_TAG, "protocol placement=" + protocolPlacementDurationMs);
+    }
+
     /** Rest / task / recovery lengths for the next recording; 0 or less keeps the built-in length. */
     public synchronized void configureProtocolDurations(long restMs, long coldMs, long recoveryMs) {
         protocolRestDurationMs = protocolDuration(restMs, REST_PHASE_DURATION_MS);
@@ -501,7 +508,7 @@ public class GreenValueAnalyzer {
     }
 
     private long getActivePlacementDurationMs() {
-        return forcedPhaseTimelineEnabled ? forcedPlacementDurationMs : QUALITY_GATE_STABLE_DURATION_MS;
+        return forcedPhaseTimelineEnabled ? forcedPlacementDurationMs : protocolPlacementDurationMs;
     }
 
     private long getActiveRestDurationMs() {
@@ -2914,7 +2921,7 @@ public class GreenValueAnalyzer {
         qualityGate.put("exposure_passed", lastExposureGatePassed);
         qualityGate.put("position_passed", lastPositionGatePassed);
         qualityGate.put("area_passed", lastAreaGatePassed);
-        qualityGate.put("stable_duration_ms", QUALITY_GATE_STABLE_DURATION_MS);
+        qualityGate.put("stable_duration_ms", getActivePlacementDurationMs());
         qualityGate.put("ppg_amplitude_threshold", QUALITY_GATE_PPG_AMPLITUDE_THRESHOLD);
         qualityGate.put("min_y_threshold", QUALITY_GATE_MIN_Y_THRESHOLD);
         qualityGate.put("max_y_threshold", QUALITY_GATE_MAX_Y_THRESHOLD);
