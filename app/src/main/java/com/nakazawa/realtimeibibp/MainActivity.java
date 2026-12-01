@@ -791,7 +791,7 @@ public class MainActivity extends AppCompatActivity
                         : getString(R.string.phase_placement)) + "\n" + remaining;
             case 1:
                 return legacy ? "安静にしてください（" + remaining + "）"
-                        : getString(R.string.phase_rest) + "\n" + remaining;
+                        : capture.task.restText + "\n" + remaining;
             case 2:
                 return capture.task.taskText + "\n" + remaining;
             case 3:
@@ -1188,7 +1188,8 @@ public class MainActivity extends AppCompatActivity
         Map<String, Object> launchExtras = new HashMap<>();
         if (extras != null) {
             for (String key : new String[] {TaskSelection.TASK_TYPE, TaskSelection.TASK_TEXT_B64,
-                    TaskSelection.RECOVERY_TEXT_B64, TaskSelection.REQUIRE_IDLE, AutomationSession.LAUNCH_ID}) {
+                    TaskSelection.RECOVERY_TEXT_B64, TaskSelection.REST_TEXT_B64,
+                    TaskSelection.REQUIRE_IDLE, AutomationSession.LAUNCH_ID}) {
                 if (extras.containsKey(key)) {
                     launchExtras.put(key, extras.get(key));
                 }

@@ -13,6 +13,8 @@ final class TaskSelection {
     static final String RECOVERY_TEXT = "recovery_text";
     static final String TASK_TEXT_B64 = "task_text_b64";
     static final String RECOVERY_TEXT_B64 = "recovery_text_b64";
+    static final String REST_TEXT = "rest_text";
+    static final String REST_TEXT_B64 = "rest_text_b64";
     static final String REQUIRE_IDLE = "require_idle";
     static final String MATCH_SESSION = "match_session";
     static final int MAX_CHARS = 120;
@@ -50,12 +52,15 @@ final class TaskSelection {
     final Kind kind;
     final String taskText;
     final String recoveryText;
+    /** Shown during rest. The PC may replace it (2026-12); otherwise the built-in wording. */
+    final String restText;
     final String source;
 
-    private TaskSelection(Kind kind, String taskText, String recoveryText, String source) {
+    private TaskSelection(Kind kind, String taskText, String recoveryText, String restText, String source) {
         this.kind = kind;
         this.taskText = taskText;
         this.recoveryText = recoveryText;
+        this.restText = restText;
         this.source = source;
     }
 
@@ -66,20 +71,29 @@ final class TaskSelection {
     static TaskSelection forApp(Kind kind, String taskText, String recoveryText,
                                 IntFunction<String> strings) {
         return kind == Kind.CUSTOM
-                ? custom(taskText, recoveryText, "app")
+                ? custom(taskText, recoveryText, "app", strings)
                 : builtIn(kind, "app", strings);
     }
 
     private static TaskSelection builtIn(Kind kind, String source, IntFunction<String> strings) {
         return new TaskSelection(kind, strings.apply(kind.taskText),
-                strings.apply(kind.recoveryText), source);
+                strings.apply(kind.recoveryText), strings.apply(R.string.phase_rest), source);
     }
 
-    private static TaskSelection custom(String taskText, String recoveryText, String source) {
+    private static TaskSelection custom(String taskText, String recoveryText, String source,
+                                        IntFunction<String> strings) {
         if (!isValidText(taskText) || !isValidText(recoveryText)) {
             return null;
         }
-        return new TaskSelection(Kind.CUSTOM, taskText, recoveryText, source);
+        return new TaskSelection(Kind.CUSTOM, taskText, recoveryText, strings.apply(R.string.phase_rest), source);
+    }
+
+    /** The PC's edited wording replaces only the texts it sent; null keeps the current one. */
+    private TaskSelection withTexts(String newTask, String newRecovery, String newRest) {
+        return new TaskSelection(kind,
+                newTask != null ? newTask : taskText,
+                newRecovery != null ? newRecovery : recoveryText,
+                newRest != null ? newRest : restText, source);
     }
 
     static boolean isValidText(String text) {
@@ -97,36 +111,44 @@ final class TaskSelection {
         if ((extras.containsKey(REQUIRE_IDLE) && !(extras.get(REQUIRE_IDLE) instanceof Boolean))
                 || hasWrongStringType(extras, TASK_TYPE)
                 || hasWrongStringType(extras, TASK_TEXT_B64)
-                || hasWrongStringType(extras, RECOVERY_TEXT_B64)) {
+                || hasWrongStringType(extras, RECOVERY_TEXT_B64)
+                || hasWrongStringType(extras, REST_TEXT_B64)) {
             return LaunchDecision.reject("invalid_extras");
         }
 
         String type = (String) extras.get(TASK_TYPE);
         boolean hasText = extras.containsKey(TASK_TEXT_B64);
         boolean hasRecovery = extras.containsKey(RECOVERY_TEXT_B64);
+        boolean hasRest = extras.containsKey(REST_TEXT_B64);
         String taskText;
         String recoveryText;
+        String restText;
         try {
             taskText = hasText ? decodeText((String) extras.get(TASK_TEXT_B64)) : null;
             recoveryText = hasRecovery ? decodeText((String) extras.get(RECOVERY_TEXT_B64)) : null;
+            restText = hasRest ? decodeText((String) extras.get(REST_TEXT_B64)) : null;
         } catch (IllegalArgumentException | CharacterCodingException e) {
             return LaunchDecision.reject("invalid_extras");
         }
 
-        if (type == null && !hasText && !hasRecovery) {
+        if (type == null && !hasText && !hasRecovery && !hasRest) {
             return LaunchDecision.accept(legacy(strings));
         }
         Kind kind = Kind.selectable(type);
-        if (kind == Kind.CUSTOM) {
-            TaskSelection selection = custom(taskText, recoveryText, "pc");
-            return selection == null
-                    ? LaunchDecision.reject("invalid_task")
-                    : LaunchDecision.accept(selection);
-        }
-        if (kind == null || hasText || hasRecovery) {
+        if (kind == null || (hasRest && !isValidText(restText))) {
             return LaunchDecision.reject("invalid_task");
         }
-        return LaunchDecision.accept(builtIn(kind, "pc", strings));
+        if (kind == Kind.CUSTOM) {
+            TaskSelection selection = custom(taskText, recoveryText, "pc", strings);
+            return selection == null
+                    ? LaunchDecision.reject("invalid_task")
+                    : LaunchDecision.accept(selection.withTexts(null, null, restText));
+        }
+        // Built-in tasks: the experimenter may reword any instruction (2026-12).
+        if ((hasText && !isValidText(taskText)) || (hasRecovery && !isValidText(recoveryText))) {
+            return LaunchDecision.reject("invalid_task");
+        }
+        return LaunchDecision.accept(builtIn(kind, "pc", strings).withTexts(taskText, recoveryText, restText));
     }
 
     private static boolean hasWrongStringType(Map<String, ?> extras, String key) {

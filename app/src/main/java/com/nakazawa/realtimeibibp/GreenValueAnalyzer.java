@@ -2796,6 +2796,7 @@ public class GreenValueAnalyzer {
         root.put(TaskSelection.TASK_TYPE, task.kind.type);
         root.put(TaskSelection.TASK_TEXT, task.taskText);
         root.put(TaskSelection.RECOVERY_TEXT, task.recoveryText);
+        root.put(TaskSelection.REST_TEXT, task.restText);
         root.put("task_source", task.source);
         root.put("clock", passiveMapPpMode
                 ? "camera_imageinfo_monotonic_ns"

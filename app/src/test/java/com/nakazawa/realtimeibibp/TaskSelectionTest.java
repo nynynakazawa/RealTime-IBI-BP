@@ -38,6 +38,22 @@ public class TaskSelectionTest {
     }
 
     @Test
+    public void builtInTasksAcceptRewordedInstructionsFromThePc() {
+        TaskSelection edited = decide(Map.of(TASK_TYPE, "handgrip",
+                TASK_TEXT_B64, encoded("強く握ってください"),
+                TaskSelection.REST_TEXT_B64, encoded("目を閉じて休んでください")), false).selection;
+        assertEquals(TaskSelection.Kind.HANDGRIP, edited.kind);
+        assertEquals("強く握ってください", edited.taskText);
+        assertEquals(resource(R.string.task_handgrip_recovery), edited.recoveryText);
+        assertEquals("目を閉じて休んでください", edited.restText);
+
+        TaskSelection plain = decide(Map.of(TASK_TYPE, "cold_pressor"), false).selection;
+        assertEquals(resource(R.string.phase_rest), plain.restText);
+        assertRejected("invalid_task", Map.of(TASK_TYPE, "handgrip",
+                TaskSelection.REST_TEXT_B64, encoded("休".repeat(121))), false);
+    }
+
+    @Test
     public void customAcceptsUtf8AndCountsUnicodeCodePoints() {
         String text = "握る💪".repeat(40);
         assertTrue(text.length() > 120);
@@ -58,7 +74,7 @@ public class TaskSelectionTest {
         assertRejected("invalid_task", Map.of(TASK_TYPE, "unknown"), false);
         assertRejected("invalid_task", Map.of(TASK_TYPE, "legacy_unspecified"), false);
         assertRejected("invalid_task", Map.of(TASK_TYPE, "custom", TASK_TEXT_B64, encoded("握る")), false);
-        assertRejected("invalid_task", Map.of(TASK_TYPE, "handgrip", TASK_TEXT_B64, encoded("握る")), false);
+        assertRejected("invalid_task", Map.of(TASK_TYPE, "handgrip", TASK_TEXT_B64, encoded("")), false);
         assertRejected("invalid_task", Map.of(RECOVERY_TEXT_B64, encoded("休む")), false);
         assertRejected("invalid_task", customExtras("", "休む"), false);
         assertRejected("invalid_task", customExtras("握".repeat(121), "休む"), false);
