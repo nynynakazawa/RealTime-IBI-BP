@@ -11,7 +11,7 @@ android {
         applicationId "com.nakazawa.realtimeibibp"
         minSdk 34
         targetSdk 34
-        versionCode 1
+        versionCode 7
         versionName "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         ndk {
@@ -63,4 +63,14 @@ dependencies {
 
     implementation "com.github.LeffelMania:android-midi-lib:master-SNAPSHOT"
 
+}
+
+// Analysis is a sibling checkout in the meta-repository. A detached worktree
+// can point its unit tests at the matching contract with -PtaskDefaultsContract.
+def taskDefaultsContract = rootProject.file(providers.gradleProperty('taskDefaultsContract')
+        .getOrElse('../Analysis/measurement/console/contracts/task_defaults.json'))
+
+tasks.withType(Test).configureEach {
+    inputs.file(taskDefaultsContract).withPathSensitivity(PathSensitivity.RELATIVE)
+    systemProperty 'taskDefaultsContract', taskDefaultsContract.path
 }

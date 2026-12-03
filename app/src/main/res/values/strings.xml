@@ -1,3 +1,20 @@
 <resources>
     <string name="app_name">Realtime IBI &amp; BP</string>
+    <string name="phase_placement">指先をカメラに軽く当て、そのまま動かさないでください</string>
+    <string name="phase_rest">楽にして安静にしてください</string>
+    <string name="phase_complete">終了しました。そのままお待ちください</string>
+    <string name="task_handgrip_label">ハンドグリップ（最大握力の40%）</string>
+    <string name="task_handgrip_text">ハンドグリップを最大握力の40%で握り続けてください</string>
+    <string name="task_handgrip_recovery">力を抜いて、安静にしてください</string>
+    <string name="task_cold_pressor_label">寒冷昇圧</string>
+    <string name="task_cold_pressor_text">手を冷水に入れてください</string>
+    <string name="task_cold_pressor_recovery">手を冷水から出して、安静にしてください</string>
+    <string name="task_custom_label">自由記述</string>
+    <string name="task_legacy_text">氷水に手を入れてください（測定する指はそのまま）</string>
+    <string name="task_legacy_recovery">手を出して安静に</string>
+    <string name="task_selection_label">負荷の種類</string>
+    <string name="task_text_hint">負荷中の指示</string>
+    <string name="recovery_text_hint">回復中の指示</string>
+    <string name="task_text_error">指示を1〜%1$d文字で入力してください（制御文字は使用できません）</string>
+    <string name="recording_time_remaining">記録終了まで %1$d 秒</string>
 </resources>
